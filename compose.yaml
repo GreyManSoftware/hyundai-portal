@@ -1,0 +1,19 @@
+services:
+  portal:
+    image: ${PORTAL_IMAGE:-hyundai-portal:local}
+    build:
+      context: .
+      target: app
+    env_file: .env
+    ports:
+      - "127.0.0.1:8089:8089"
+    volumes:
+      - portal-data:/data
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+volumes:
+  portal-data:

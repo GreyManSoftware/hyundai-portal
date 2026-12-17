@@ -1,0 +1,706 @@
+"""Service and API tests against FakeClient (no network)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import base64
+import secrets
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from portal.config import Settings
+from portal.energy import estimate_trips
+from portal.fake import FakeClient
+from portal.hyundai import HyundaiClient, LoginBlocked, snapshot
+from portal.main import create_app
+from portal.manuals import MANUAL_URL
+from portal.service import BadRequest, Portal, RateLimited, validate
+from portal.store import Store
+from portal.surround import CaptureTimeout, SurroundError, encode_capture, request_eu_capture
+
+
+TEST_PASSWORD = secrets.token_hex()
+
+
+def demo_settings(tmp_path):
+    return Settings(data_dir=tmp_path, fake=True, start_threads=False, passcode=TEST_PASSWORD)
+
+
+def signed_in(app):
+    api = TestClient(app)
+    assert api.post("/api/login", json={"passcode": TEST_PASSWORD}).status_code == 204
+    return api
+
+
+class Clock:
+    def __init__(self, t: float = dt.datetime(2026, 11, 17, 12, tzinfo=dt.UTC).timestamp()):
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+    def sleep(self, s: float) -> None:
+        self.t += s
+
+
+@pytest.mark.parametrize("duration,expected", [(95, 95), (None, None), (0, None), (-1, None)])
+def test_snapshot_reports_positive_charging_estimate(duration, expected):
+    vehicle = SimpleNamespace(ev_battery_is_charging=True, ev_estimated_current_charge_duration=duration)
+    assert snapshot(vehicle)["charging"]["remainingMinutes"] == expected
+
+
+@pytest.mark.parametrize("operating_flag,expected", [(1, True), (0, False), (None, None), (2, None)])
+def test_snapshot_uses_the_conditioning_operating_flag(operating_flag, expected):
+    battery = {"BatteryPreCondition": {"Status": 3}}
+    if operating_flag is not None:
+        battery["BatteryConditioning"] = operating_flag
+    vehicle = SimpleNamespace(data={"Green": {"BatteryManagement": battery}})
+    assert snapshot(vehicle)["charging"]["batteryConditioningActive"] is expected
+
+
+def make(tmp_path, **kw):
+    s = Settings(data_dir=tmp_path, start_threads=False, confirm_timeout_s=20, confirm_interval_s=5, **kw)
+    clock = Clock()
+    client = FakeClient(s)
+    return Portal(s, client, Store(tmp_path / "t.db"), clock=clock, sleep=clock.sleep), client, clock
+
+
+@pytest.mark.parametrize("action,params,ok", [
+    ("lock", None, True),
+    ("set_charge_limits", {"ac": 80, "dc": 90}, True),
+    ("set_charge_limits", {"ac": 85, "dc": 90}, False),
+    ("set_charge_limits", {"ac": 40, "dc": 90}, False),
+    ("climate_start", {"tempC": 21.5, "durationMin": 10}, True),
+    ("climate_start", {"tempC": 21.3}, False),
+    ("climate_start", {"tempC": 35}, False),
+    ("climate_start", {"seats": {"driver": 4}}, False),
+    ("climate_start", {"seats": {"rearLeft": 3, "rearRight": 1}}, True),
+    ("climate_start", {"seats": {"rearRight": 5}}, False),
+    ("open_sunroof", None, False),
+    ("refresh", None, False),
+])
+def test_validate(action, params, ok):
+    if ok:
+        validate(action, params)
+    else:
+        with pytest.raises(BadRequest):
+            validate(action, params)
+
+
+@pytest.mark.parametrize("action,params,field,expected", [
+    ("unlock", {}, ("security", "locked"), False),
+    ("port_open", {}, ("charging", "portOpen"), True),
+    ("set_charge_limits", {"ac": 80, "dc": 70}, ("charging", "limitDc"), 70),
+    ("climate_start", {"tempC": 22}, ("climate", "on"), True),
+    ("battery_conditioning_start", {}, ("charging", "batteryConditioningActive"), True),
+    ("battery_conditioning_stop", {}, ("charging", "batteryConditioningActive"), False),
+])
+def test_command_confirmed_by_state(tmp_path, action, params, field, expected):
+    p, client, _ = make(tmp_path)
+    if field == ("charging", "batteryConditioningActive"):
+        client.state["charging"]["batteryConditioningActive"] = not expected
+        p.poll_once()
+    cid = p.submit(action, params)
+    p.run_command(cid)
+    cmd = p.command(cid)
+    assert cmd["status"] == "confirmed" and cmd["finishedAt"]
+    assert p.status()[field[0]][field[1]] == expected
+    assert p.location_history(1, 0)["points"][0]["t"] == p.status()["fetchedAt"]
+
+
+@pytest.mark.parametrize("action", ["battery_conditioning_start", "battery_conditioning_stop"])
+def test_battery_conditioning_reports_command_acceptance(tmp_path, action):
+    p, client, _ = make(tmp_path)
+    client.state["charging"]["batteryConditioningActive"] = None
+    p.poll_once()
+    sent = []
+    client.send = lambda name, params: sent.append((name, params))
+    client.read_status = lambda: pytest.fail("acceptance does not require a vehicle status read")
+    cid = p.submit(action, None)
+    p.run_command(cid)
+    assert sent == [(action, {})]
+    cmd = p.command(cid)
+    assert cmd["status"] == "confirmed"
+    assert cmd["message"] == "Hyundai accepted the command"
+
+
+def test_command_unconfirmed_when_state_never_changes(tmp_path):
+    p, client, clock = make(tmp_path)
+    client.send = lambda a, prm: "accepted"  # accepted, but state never changes
+    refreshes = []
+    client.force_refresh = lambda: refreshes.append(1) or client.read_status()
+    cid = p.submit("unlock", None)
+    p.run_command(cid)
+    assert p.command(cid)["status"] == "unconfirmed"
+    assert refreshes == [1]  # one full refresh before giving up
+
+
+def test_command_confirmed_by_final_full_refresh(tmp_path):
+    p, client, clock = make(tmp_path)
+    client.send = lambda a, prm: "accepted"
+    def refresh():
+        client.state["security"]["locked"] = False  # only a real read from the car shows it
+        return client.read_status()
+    client.force_refresh = refresh
+    cid = p.submit("unlock", None)
+    p.run_command(cid)
+    assert p.command(cid)["status"] == "confirmed" and "full refresh" in p.command(cid)["message"]
+
+
+def test_poll_interval_follows_setting(tmp_path):
+    p, client, clock = make(tmp_path)
+    assert p._poll_interval_s() == 21600
+    p.save_settings({"pollMinutes": 30})
+    p.poll_once()
+    assert p._next_poll == clock.t + 1800
+    p.save_settings({"pollMinutes": 360})
+    assert p._next_poll == clock.t + 21600
+
+    clock.t = p._next_poll
+    client.state["charging"]["charging"] = True
+    p.poll_once()
+    assert p._next_poll == clock.t + 3600
+    p.save_settings({"pollMinutes": 495})
+    assert p._next_poll == clock.t + 3600
+    p.save_settings({"chargingPollMinutes": 75})
+    assert p._next_poll == clock.t + 4500
+
+    clock.t += 600
+    client.state["charging"]["charging"] = False
+    p.run_command(p.submit("refresh", None))
+    assert p._next_poll == clock.t + 29700
+    client.state["charging"]["charging"] = None
+    clock.t = p._next_poll
+    p.poll_once()
+    assert p._next_poll == clock.t + 29700
+
+
+def test_holiday_skips_scheduled_reads_and_keeps_last_report_across_restart(tmp_path):
+    p, vehicle, clock = make(tmp_path)
+    start, end = "2026-11-17T13:00:00Z", "2026-11-17T14:00:00Z"
+    p.save_settings({"holiday": {"startAt": start, "endAt": end}})
+    p.poll_once()
+    last_report = p.status()["fetchedAt"]
+    assert p.status()["service"]["holiday"]["active"] is False
+
+    clock.t += 3600
+    read_status = vehicle.read_status
+    vehicle.read_status = lambda: pytest.fail("Holiday mode must skip the vehicle poll")
+    restarted = Portal(p.s, vehicle, Store(tmp_path / "t.db"), clock=clock, sleep=clock.sleep)
+    restarted.poll_once()
+    status = restarted.status()
+    assert status["service"]["holiday"]["active"] is True
+    assert status["service"]["nextPollAt"] == end
+    assert status["fetchedAt"] == last_report
+    assert [r["t"] for r in restarted.location_history(1, 0)["points"]] == [last_report]
+    with pytest.raises(BadRequest, match="Holiday mode pauses trip updates"):
+        restarted.trips_month("202611")
+
+    vehicle.read_status = read_status
+    clock.t += 3600
+    restarted.poll_once()
+    assert restarted.status()["service"]["holiday"]["active"] is False
+    assert restarted.status()["fetchedAt"] == end
+
+
+def test_manual_holiday_without_saved_status_allows_an_explicit_refresh(tmp_path):
+    p, vehicle, _ = make(tmp_path)
+    p.save_settings({"holiday": {"manual": True}})
+    read_status = vehicle.read_status
+    vehicle.read_status = lambda: pytest.fail("Opening the dashboard must not poll during Holiday mode")
+    assert p.status()["fetchedAt"] is None
+    assert p.status()["service"]["nextPollAt"] is None
+
+    vehicle.read_status = read_status
+    cid = p.submit("refresh", None)
+    p.run_command(cid)
+    assert p.command(cid)["status"] == "confirmed"
+    assert p.status()["service"]["holiday"]["active"] is True
+    assert len(p.location_history(1, 0)["points"]) == 1
+    assert p.save_settings({"holiday": {"manual": False}})["holiday"]["active"] is False
+    assert p._next_poll == 0
+
+
+def test_command_failure_is_friendly_and_logged(tmp_path):
+    p, client, _ = make(tmp_path)
+    client.fail_next = "GSPA hourly request limit 429-003"
+    cid = p.submit("lock", None)
+    p.run_command(cid)
+    cmd = p.command(cid)
+    assert cmd["status"] == "failed" and "limit" in cmd["message"]
+    assert p.commands(10)[0]["id"] == cid
+
+
+def test_restart_fails_unfinished_commands(tmp_path):
+    p, _, _ = make(tmp_path)
+    cid = p.submit("lock", None)
+    p2 = Portal(p.s, FakeClient(), Store(tmp_path / "t.db"))
+    assert p2.command(cid)["status"] == "failed"
+
+
+def test_refresh_rate_limited(tmp_path):
+    p, _, clock = make(tmp_path)
+    p.run_command(p.submit("refresh", None))
+    with pytest.raises(RateLimited):
+        p.submit("refresh", None)
+    clock.t += 601
+    p.submit("refresh", None)
+
+
+def test_soft_limit_pauses_polling(tmp_path):
+    p, client, _ = make(tmp_path, soft_limit_per_day=5)
+    p.store.add_calls(p._today(), 5)
+    client.read_status = lambda: pytest.fail("should not poll")  # type: ignore[assignment]
+    p.poll_once()
+    assert "budget" in p._error
+
+
+def test_status_raises_login_blocked(tmp_path):
+    p, client, _ = make(tmp_path)
+
+    def broken():
+        raise LoginBlocked("Hyundai rejected the username or password.")
+
+    client.read_status = broken  # type: ignore[assignment]
+    client.login_ok = False
+    with pytest.raises(LoginBlocked):
+        p.status()
+
+
+def test_energy_estimate_ignores_charging(tmp_path):
+    p, _, clock = make(tmp_path, capacity_kwh=80)
+    t0 = clock.t
+    for dt_s, soc, charging in [(0, 90, False), (3600, 85, False), (7200, 95, True), (10800, 92, False)]:
+        p.store.add_reading(t0 + dt_s, soc, charging, None)
+    clock.t = t0 + 10800
+    day = p.energy(1)["days"][0]
+    assert day["usedKwh"] == round(8 / 100 * 80, 1)   # 5% + 3% drops, not the charging rise
+    assert day["chargedKwh"] == 8.0
+    p.store.add_reading(clock.t + 60, 93, False, None)  # parked rise
+    p.store.add_reading(clock.t + 10 * 3600, 80, False, None)  # long gap
+    clock.t += 10 * 3600
+    assert p.energy(2)["days"] == [day]
+
+
+@pytest.mark.parametrize("middle_soc,charging,gap,average,source,kwh", [
+    (85, 0, 3600, None, "battery", 8),
+    (85, 1, 3600, None, None, None),
+    (85, 1, 3600, 4, "average", 5),
+    (85, 0, 36000, None, None, None),
+    (95, 0, 3600, None, None, None),
+])
+def test_trip_spanning_checks(middle_soc, charging, gap, average, source, kwh):
+    readings = [{"ts": 0, "soc": 90, "charging": 0},
+                {"ts": 600, "soc": middle_soc, "charging": charging},
+                {"ts": gap, "soc": 80, "charging": 0}]
+    trip = {"start": 50, "end": 1200, "distance": 20}
+    estimate_trips([trip], readings, 80, average)
+    assert (trip["energySource"], trip["usedKwh"]) == (source, kwh)
+
+
+def test_aux12v_history(tmp_path):
+    p, client, clock = make(tmp_path)
+    start = clock.t
+    for hours, v in [(0, 91), (6, 91), (12, 91), (18, 88), (24, 88), (90, 88), (91, 81)]:
+        clock.t = start + hours * 3600
+        client.state["battery"]["aux12v"] = v
+        p.poll_once()
+    clock.t += 3600
+    p.run_command(p.submit("lock", None))
+    h = p.aux12v_history(7)
+    assert (dt.datetime.fromisoformat(h["to"]) - dt.datetime.fromisoformat(h["from"])).days == 7
+    samples = [(round((dt.datetime.fromisoformat(x["t"]).timestamp() - start) / 3600, 2),
+                x["v"], x.get("gapBefore", False)) for x in h["points"]]
+    assert samples[:5] == [
+        (0, 91, False), (18, 88, False), (24, 88, False), (90, 88, True), (91, 81, False),
+    ]
+    assert samples[-1][1:] == (81, False)
+    assert [c["action"] for c in h["commands"]] == ["lock"]
+
+
+def test_store_migrates_old_readings_table(tmp_path):
+    import sqlite3
+    db = sqlite3.connect(tmp_path / "old.db")
+    db.execute("CREATE TABLE readings (ts REAL PRIMARY KEY, soc INTEGER, charging INTEGER, odometer REAL)")
+    db.execute("INSERT INTO readings VALUES (1, 90, 0, 100)")
+    db.commit(); db.close()
+    s = Store(tmp_path / "old.db")
+    s.add_reading(2, 89, False, 101, 85)
+    assert [r["aux12v"] for r in s.readings_since(0)] == [None, 85.0]
+
+
+def test_soc_history_reads_saved_samples_without_polling(tmp_path):
+    clock = Clock()
+    store = Store(tmp_path / "portal.db")
+    for seconds_ago, soc, charging in [
+        (7 * 86400 + 1, 30, False),
+        (2 * 86400, 45, None),
+        (7200, 55, True),
+        (3600, None, True),
+        (1800, 65, False),
+    ]:
+        store.add_reading(clock.t - seconds_ago, soc, charging, None, aux12v=90)
+
+    client = FakeClient()
+    app = create_app(demo_settings(tmp_path), client=client)
+    app.state.portal.clock = clock
+    api = signed_in(app)
+    for days, expected in [
+        (1, [(55, True), (None, True), (65, False)]),
+        (7, [(45, None), (55, True), (None, True), (65, False)]),
+    ]:
+        response = api.get("/api/history/soc", params={"days": days})
+        assert response.status_code == 200
+        data = response.json()
+        assert (dt.datetime.fromisoformat(data["to"]) - dt.datetime.fromisoformat(data["from"])).days == days
+        assert [(p["soc"], p["charging"]) for p in data["points"]] == expected
+    assert client.calls == 0
+
+
+def test_location_history_recovers_cached_report_and_keeps_repeated_fixes(tmp_path):
+    clock = Clock()
+    settings = demo_settings(tmp_path)
+    store = Store(tmp_path / "portal.db")
+    vehicle = FakeClient()
+    fix = {**vehicle.state["location"], "updatedAt": "2026-11-16T09:00:00Z"}
+    store.cache_put("latest_vehicle_status", {"snapshot": {"location": fix}, "fetchedAt": clock.t - 86400})
+    portal = Portal(settings, vehicle, store, clock=clock)
+    vehicle.state["location"] = fix
+    vehicle.state["battery"] = {}
+    portal.poll_once()
+    for location in [None, {"lat": 20}, {"lat": 91, "lon": 0}, {"lat": 0, "lon": 0},
+                     {"lat": 10, "lon": "invalid"}, {"lat": 20, "lon": -181}]:
+        clock.t += 1
+        vehicle.state["location"] = location
+        portal.poll_once()
+    clock.t += 60
+    vehicle.state["location"] = {"lat": 51.5, "lon": 0}
+    portal.poll_once()
+    vehicle.read_status = lambda: pytest.fail("Viewing history must not poll Hyundai")
+    app = create_app(settings, client=vehicle)
+    app.state.portal.clock = clock
+    api = signed_in(app)
+    path = "/api/history/location"
+    result = api.get(path)
+    assert result.headers["Cache-Control"] == "private, no-store"
+    points = result.json()["points"]
+    assert points == [
+        {"lat": 51.5, "lon": 0.0, "updatedAt": None, "t": "2026-11-17T12:01:06Z"},
+        {**fix, "t": "2026-11-17T12:00:00Z"},
+        {**fix, "t": "2026-11-16T12:00:00Z"},
+    ]
+    assert api.get(path + "?days=1").json()["points"] == points[:2]
+    assert api.get(path + "?days=1&offset=1").json()["points"] == points[2:]
+    for invalid in ("days=0", "days=91", "offset=-1"):
+        assert api.get(path + "?" + invalid).status_code == 422
+
+
+def test_trips_month_and_day(tmp_path):
+    p, client, _ = make(tmp_path)
+    month = p.trips_month("202611")
+    assert month["days"] and month["days"][0]["date"] > month["days"][-1]["date"]
+    day = p.trips_day(month["days"][0]["date"])
+    t = day["trips"][0]
+    assert t["start"].endswith("Z") and t["hardBraking"] is not None
+    assert t["efficiency"] is None and t["usedKwh"] is None
+    calls = []
+    client.trip_detail = lambda d, trip: calls.append(1) or {}  # detail is cached forever
+    p.trips_day(month["days"][0]["date"])
+    assert calls == []
+    with pytest.raises(BadRequest):
+        p.trips_month("2026-11")
+
+
+def test_trip_estimates_share_one_drop_and_use_cached_average(tmp_path):
+    p, vehicle, clock = make(tmp_path)
+    clock.t += 2 * 3600
+    p.store.add_reading(clock.t - 4 * 3600, 99.5, False, 1000)
+    p.store.add_reading(clock.t, 80.5, False, 1060.0)
+    raw = vehicle.trips_day("20261118")  # three trips
+    entry = raw["dayTripList"][0]
+    entry["tripDist"] = 60.0
+    for row, (start, end, distance) in zip(entry["tripList"], [
+        ("110000", "111000", 5), ("112000", "112100", 0), ("113000", "123000", 55),
+    ]):
+        row.update(tripStartTime="20261117" + start, tripEndTime="20261117" + end, tripDist=distance)
+    p.store.cache_put("trips_day:20261117", raw)
+    p.store.cache_put("trips_month:202611", {"tripDist": 60.0})
+    p.save_settings({"holiday": {"manual": True}})
+    day = p.trips_day("2026-11-17")
+    small, stopped, main = day["trips"]
+    assert stopped["usedKwh"] is None
+    assert main["energySource"] == small["energySource"] == "shared"
+    assert main["usedKwh"] + small["usedKwh"] == pytest.approx(15.96)
+    assert main["efficiency"] == pytest.approx(60.0 / 15.96)
+    assert day["summary"]["usedKwh"] == pytest.approx(15.96)
+    assert p.trips_month("202611")["summary"]["usedKwh"] == pytest.approx(15.96)
+    p.store.cache_put("trips_month:202610", {"tripDist": 30.0})
+    earlier = p.trips_month("202610")["summary"]
+    assert earlier["usesAverage"] and earlier["usedKwh"] == pytest.approx(7.98)
+    assert vehicle.calls == 0
+
+
+def test_api_auth_and_flow(tmp_path):
+    s = demo_settings(tmp_path)
+    app = create_app(s)
+    c = TestClient(app)
+    assert c.get("/api/status").status_code == 401
+    assert c.get("/api/history/soc").status_code == 401
+    assert c.get("/api/history/location").status_code == 401
+    assert c.post("/api/login", json={"passcode": "nope"}).status_code == 401
+    assert c.post("/api/login", json={"passcode": TEST_PASSWORD}).status_code == 204
+    assert c.get("/api/session").json() == {"authenticated": True, "passcodeRequired": True}
+    st = c.get("/api/status").json()
+    assert st["battery"]["soc"] == 93 and st["service"]["loginOk"] is True
+    r = c.post("/api/commands", json={"action": "set_charge_limits", "params": {"ac": 85, "dc": 80}})
+    assert r.status_code == 400 and "error" in r.json()
+    r = c.post("/api/commands", json={"action": "lock"})
+    assert r.status_code == 202
+    assert c.get(f"/api/commands/{r.json()['commandId']}").json()["status"] == "queued"
+    assert c.get("/api/trips", params={"month": "202611"}).status_code == 200
+    assert c.get("/api/energy").json()["estimated"] is True
+    assert c.get("/api/update-safe").json()["safe"] is False
+    assert c.post("/api/logout").status_code == 204
+    assert c.get("/api/update-safe").status_code == 401
+    assert c.post("/api/commands", json={"action": "lock"}).status_code == 401
+
+
+def test_api_settings(tmp_path):
+    c = signed_in(create_app(demo_settings(tmp_path), client=FakeClient()))
+    assert c.get("/api/settings").json()["units"]["distance"] == "mi"
+    r = c.put("/api/settings", json={"units": {"distance": "km", "temperature": "F"}})
+    assert r.json()["units"] == {"distance": "km", "temperature": "F", "efficiency": "distPerKwh", "clock": "24h"}
+    assert c.put("/api/settings", json={"units": {"distance": "furlongs"}}).status_code == 400
+    assert c.get("/api/settings").json()["units"]["temperature"] == "F"
+    defaults = c.get("/api/settings").json()
+    assert defaults["ratePence"] is None and defaults["capacityKwh"] == 84
+    for invalid in (-1, 1001, "9.5", True):
+        assert c.put("/api/settings", json={"ratePence": invalid}).status_code == 400
+    for rate in (0, None, 9.5):
+        assert c.put("/api/settings", json={"ratePence": rate}).json()["ratePence"] == rate
+    assert (defaults["pollMinutes"], defaults["chargingPollMinutes"]) == (360, 60)
+    assert defaults["pollIntervalBounds"] == {"min": 15, "max": 1440}
+    assert c.put("/api/settings", json={"pollMinutes": 15}).json()["pollMinutes"] == 15
+    settings = c.put("/api/settings", json={"chargingPollMinutes": 120}).json()
+    assert (settings["pollMinutes"], settings["chargingPollMinutes"]) == (15, 120)
+    assert c.put("/api/settings", json={"pollMinutes": 1440}).json()["pollMinutes"] == 1440
+    assert c.put("/api/settings", json={"chargingPollMinutes": 75}).json()["chargingPollMinutes"] == 75
+    for key in ("pollMinutes", "chargingPollMinutes"):
+        for value in (14, 1441, 60.5, "60", True):
+            assert c.put("/api/settings", json={key: value}).status_code == 400
+    saved = c.get("/api/settings").json()
+    assert saved["ratePence"] == 9.5
+    assert (saved["pollMinutes"], saved["chargingPollMinutes"]) == (1440, 75)
+    assert c.get("/api/settings").json()["units"]["temperature"] == "F"  # untouched by a poll-only save
+    assert c.put("/api/settings", json={"holiday": {"startAt": "2026-11-24T10:00:00"}}).status_code == 400
+    assert c.put("/api/settings", json={"holiday": {"manual": "yes"}}).status_code == 400
+
+
+def test_surround_view_is_queued_and_serves_only_the_latest_image(tmp_path):
+    app = create_app(demo_settings(tmp_path), client=FakeClient())
+    c = TestClient(app)
+    path = "/api/surround-view"
+    assert c.get(path).status_code == 401
+    assert c.post("/api/login", json={"passcode": TEST_PASSWORD}).status_code == 204
+    assert c.get(path).json() == {"capture": None}
+    assert c.post("/api/commands", json={"action": "surround_capture"}).status_code == 400
+    r = c.post("/api/commands", json={"action": "surround_capture", "params": {"acknowledgedWarning": True}})
+    assert r.status_code == 202
+    cid = r.json()["commandId"]
+    assert c.post("/api/commands", json={"action": "surround_load"}).status_code == 429
+    assert c.get("/api/update-safe").json()["safe"] is False
+    app.state.portal.run_command(cid)
+    assert c.get(f"/api/commands/{cid}").json()["status"] == "confirmed"
+    snapshot = c.get(path)
+    photo = snapshot.json()["capture"]
+    assert snapshot.headers["Cache-Control"] == "private, no-store"
+    assert photo["id"] == cid
+    assert set(photo["views"]) == {"top", "front", "rear", "left", "right"}
+    assert base64.b64decode(photo["views"]["top"]).startswith(b"\xff\xd8")
+    assert set(photo) == {"id", "capturedAt", "views"}
+    retry = c.post("/api/commands", json={"action": "surround_load"}).json()["commandId"]
+    app.state.portal.run_command(retry)
+    assert c.get(path).json()["capture"]["id"] == retry
+
+
+@pytest.mark.parametrize("upstream_message,expected", [
+    ("GSPA error: HTTP 500 500-000 private payload", "Hyundai’s saved-image service returned 500 / 500-000."),
+    ("No SVM media available for this vehicle", "Hyundai has no saved capture available for this car."),
+    ("SVM media detail: missing scsDetail", "Hyundai returned an incomplete saved capture."),
+])
+def test_surround_saved_capture_reports_safe_error(tmp_path, monkeypatch, upstream_message, expected):
+    from hyundai_kia_connect_api.exceptions import APIError
+
+    def saved_capture(_vehicle_id):
+        raise APIError(upstream_message)
+
+    client = HyundaiClient(Settings(data_dir=tmp_path))
+    monkeypatch.setattr(client, "_ensure", lambda: None)
+    client._vid = "vehicle"
+    client._vm = SimpleNamespace(get_svm_details=saved_capture)
+    with pytest.raises(SurroundError) as error:
+        client.surround_view(capture=False)
+    assert str(error.value) == expected
+
+
+@pytest.mark.parametrize("returns_image", [True, False])
+def test_eu_surround_capture_polls_message_id_without_resending(monkeypatch, returns_image):
+    sample = FakeClient().surround_view(capture=True)
+    calls = []
+    account = []
+    fake_api = SimpleNamespace(CCSP_API_URL="https://test.invalid",
+                              _validate_ccs_token=lambda token: None,
+                              _get_authenticated_headers=lambda token, proto: {"test": "signed"})
+    vehicle = SimpleNamespace(id="vehicle", ccu_ccs2_protocol_support=2)
+
+    def respond(method, url, *, params, headers, **kwargs):
+        calls.append(method)
+        assert url.endswith("/gspa/v1/svm/vehicles/vehicle/image")
+        assert headers == {"test": "signed"}
+        if method == "POST":
+            assert params is None
+            status, meta, data = 202, {"retCode": "S", "msgId": "capture-id"}, {}
+        else:
+            assert params == {"msgId": "capture-id"}
+            if returns_image and len(calls) > 2:
+                status, meta, data = 200, {"retCode": "S"}, {
+                    "scsDetail": {"gpsDetail": {"time": "20260101120000"}},
+                    "svmImage": base64.b64encode(sample.image_bytes).decode(),
+                    "imageSize": list(sample.image_sizes),
+                    "validAngleofView": [v for i, fov in enumerate((76, 78, 87, 81))
+                                         for v in (i, fov, 60, 0, 0, 0, 0)],
+                }
+            else:
+                status, meta, data = 404, {"resCode": "404-003"}, {}
+        return SimpleNamespace(status_code=status, json=lambda: {"metaInfo": meta, "data": data})
+
+    monkeypatch.setattr("portal.surround.requests.request", respond)
+    clock = Clock()
+    capture = lambda: request_eu_capture(fake_api, object(), vehicle, lambda: account.append(1),
+                                         clock=clock, sleep=clock.sleep)
+    if returns_image:
+        result = capture()
+        assert result.image_bytes == sample.image_bytes
+        assert result.captured_at == dt.datetime(2026, 1, 1, 12, 0, 0, tzinfo=dt.UTC)
+        assert encode_capture(result, "capture-id")["cameraFov"] == {
+            "front": 76, "rear": 78, "left": 87, "right": 81,
+        }
+        assert calls == ["POST", "GET", "GET"]
+    else:
+        with pytest.raises(CaptureTimeout):
+            capture()
+        assert calls[0] == "POST" and calls[1:] == ["GET"] * 17
+    assert len(account) == len(calls)
+
+
+def test_climate_profiles(tmp_path):
+    c = signed_in(create_app(demo_settings(tmp_path), client=FakeClient()))
+    body = {"name": "Morning", "params": {"tempC": 22, "durationMin": 15, "steeringHeat": True, "seats": {"driver": 2}}}
+    assert c.put("/api/climate/profiles/morning", json=body).json()["params"]["seats"] == {"driver": 2, "passenger": 0, "rearLeft": 0, "rearRight": 0}
+    c.put("/api/climate/profiles/defrost", json={"name": "Defrost", "params": {"tempC": 27, "defrost": True}})
+    c.put("/api/climate/profiles/morning", json={**body, "name": "Morning commute"})  # edit keeps position
+    assert [p["name"] for p in c.get("/api/climate/profiles").json()["items"]] == ["Morning commute", "Defrost"]
+    for bad in ({"name": "", "params": {}}, {"name": "Hot", "params": {"tempC": 40}}):
+        assert c.put("/api/climate/profiles/x", json=bad).status_code == 400
+    assert c.put("/api/climate/profiles/Bad Id", json=body).status_code == 400
+    cid = c.post("/api/climate/profiles/morning/start").json()["commandId"]
+    cmd = c.get(f"/api/commands/{cid}").json()
+    assert cmd["action"] == "climate_start" and cmd["params"]["tempC"] == 22
+    assert c.post("/api/climate/profiles/nope/start").status_code == 400
+    assert c.delete("/api/climate/profiles/defrost").status_code == 204
+    assert c.delete("/api/climate/profiles/defrost").status_code == 404
+
+
+def test_public_setup_requires_credentials_and_isolates_data(tmp_path, monkeypatch):
+    monkeypatch.setenv("PORTAL_DATA", str(tmp_path))
+    monkeypatch.delenv("PORTAL_FAKE", raising=False)
+    monkeypatch.setenv("PORTAL_PASSCODE", "")
+    with pytest.raises(ValueError, match="PORTAL_PASSCODE"):
+        create_app()
+    monkeypatch.setenv("PORTAL_PASSCODE", TEST_PASSWORD)
+    demo = Settings.from_env()
+    assert demo.fake
+    monkeypatch.setenv("PORTAL_FAKE", "0")
+    monkeypatch.setenv("HYUNDAI_USERNAME", "")
+    with pytest.raises(ValueError, match="HYUNDAI_USERNAME"):
+        create_app()
+    monkeypatch.setenv("HYUNDAI_USERNAME", "owner")
+    monkeypatch.setenv("HYUNDAI_PASSWORD", secrets.token_hex())
+    live = Settings.from_env()
+    live.validate()
+    assert not live.fake
+    monkeypatch.setenv("HYUNDAI_VIN", "another")
+    assert len({demo.data_dir, live.data_dir, Settings.from_env().data_dir}) == 3
+
+
+def test_vehicle_selection_is_stable_across_restart(tmp_path):
+    s = Settings(data_dir=tmp_path)
+    client = HyundaiClient(s)
+    cars = {"one": SimpleNamespace(VIN="A"), "two": SimpleNamespace(VIN="B")}
+    with pytest.raises(LoginBlocked, match="HYUNDAI_VIN"):
+        client._select_vehicle(cars)
+    s.vin = "B"
+    assert client._select_vehicle(cars) == "two"
+    assert HyundaiClient(s)._select_vehicle(dict(reversed(cars.items()))) == "two"
+    s.vin = ""
+    with pytest.raises(LoginBlocked, match="changed"):
+        HyundaiClient(s)._select_vehicle({"one": cars["one"]})
+
+
+def test_manual_search_uses_cached_index_without_vehicle_access(tmp_path, monkeypatch):
+    hosts = {
+        "tocData": {"1": ["Charging", "charging.html", {
+            "1_2": ["Electric vehicle functions", "functions.html", ""],
+            "1_3": ["Battery conditioning indicator", "indicator.html", ""],
+            "1_4": ["Unsafe URL", "//example.org/other.html", ""],
+            "1_5": ["Tyres and wheels", "wheels.html", ""],
+            "1_6": ["Owner maintenance schedule", "maintenance.html", ""],
+        }]},
+        "searchData": {
+            "1_2": ["Using battery conditioning"],
+            "1_3": ["Battery conditioning is active"],
+            "1_4": ["Battery conditioning"],
+            "1_5": ["Wheel nut torque"],
+            "1_6": ["Check the wheel nuts"],
+        },
+    }
+    downloads = []
+
+    def download(name):
+        downloads.append(name)
+        return hosts[name]
+
+    monkeypatch.setattr("portal.manuals._download_index", download)
+    vehicle = FakeClient()
+    vehicle.read_status = lambda: pytest.fail("Manual search must not contact the vehicle")
+    settings = demo_settings(tmp_path)
+    client = signed_in(create_app(settings, client=vehicle))
+    assert client.get("/api/manuals/search").json() == {"items": []}
+    assert downloads == []
+    matches = client.get("/api/manuals/search", params={"q": "Battery-conditioning"}).json()["items"]
+    assert [item["url"] for item in matches] == [MANUAL_URL + "indicator.html", MANUAL_URL + "functions.html"]
+    assert matches[1]["section"] == "Charging"
+    assert downloads == ["tocData", "searchData"]
+
+    offline = signed_in(create_app(settings, client=vehicle))
+    assert offline.get("/api/manuals/search", params={"q": "BATTERY conditioning"}).json()["items"] == matches
+    assert offline.get("/api/manuals/search", params={"q": "nonexistent"}).json() == {"items": []}
+    for query in ("wheel bolt torque", "wheel bolts tightening torque", "lug nut torque"):
+        wheels = offline.get("/api/manuals/search", params={"q": query}).json()["items"]
+        assert [item["url"] for item in wheels] == [MANUAL_URL + "wheels.html"]
+    wheels = offline.get("/api/manuals/search", params={"q": "wheel nuts"}).json()["items"]
+    assert [item["url"] for item in wheels] == [MANUAL_URL + "wheels.html", MANUAL_URL + "maintenance.html"]
+    assert downloads == ["tocData", "searchData"]
+
+
+def test_manual_search_reports_unavailable_index(tmp_path, monkeypatch):
+    def unavailable(_):
+        raise TimeoutError("test unavailable")
+
+    monkeypatch.setattr("portal.manuals._download_index", unavailable)
+    client = signed_in(create_app(demo_settings(tmp_path), client=FakeClient()))
+    response = client.get("/api/manuals/search", params={"q": "V2L"})
+    assert response.status_code == 502
+    assert "open Hyundai's manual" in response.json()["error"]

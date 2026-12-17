@@ -1,0 +1,89 @@
+name: Check and package
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check history for secrets
+        run: |
+          docker run --rm --network none -v "$PWD:/src:ro" \
+            zricethezav/gitleaks@sha256:0e99e8821643ea5b235718642b93bb32486af9c8162c8b8731f7cbdc951a7f46 \
+            git /src --log-opts="--all" --redact --no-banner
+      - name: Check Compose and JavaScript
+        run: |
+          cp .env.example .env
+          docker compose config -q
+          for file in web/app.js web/js/*.js; do node --input-type=module --check < "$file"; done
+      - name: Test offline
+        run: |
+          docker build --target test -t portal-test .
+          docker run --rm --network none portal-test ruff check --no-cache --select E9,F portal tests
+          docker run --rm --network none portal-test
+      - name: Smoke test demo
+        run: |
+          docker build --target app -t portal-demo .
+          docker run --rm -d --network none --read-only --tmpfs /tmp --name preview \
+            -e PORTAL_PASSCODE="$(openssl rand -hex 24)" -e PORTAL_FAKE=1 portal-demo
+          trap 'docker stop preview' EXIT
+          for attempt in {1..15}; do
+            if docker exec preview python -c "import urllib.request as r; r.urlopen('http://localhost:8089/api/health', timeout=2)"; then exit 0; fi
+            sleep 1
+          done
+          docker logs preview
+          exit 1
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Package the Linux amd64 image and Compose files
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_REF_NAME"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          docker build --target app -t "$image" .
+          docker run --rm --network none "$image" python -c "from portal.main import app; import os; assert os.getuid() != 0"
+          docker save "$image" | gzip -n > hyundai-portal-amd64.tar.gz
+          mkdir setup
+          cp README.md LICENSE .env.example setup/
+          sed -e "s|^    image:.*|    image: $image|" -e '/^    build:/,/^      target: app/d' compose.yaml > setup/compose.yaml
+          cp setup/.env.example setup/.env
+          docker compose -f setup/compose.yaml config -q
+          (cd setup && zip -q ../setup.zip .env.example compose.yaml LICENSE README.md)
+          sha256sum hyundai-portal-amd64.tar.gz setup.zip > SHA256SUMS
+      - name: Publish downloadable image and setup files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Hyundai Portal $GITHUB_REF_NAME" \
+            --notes "Self-hosted Docker edition for Linux amd64. Download setup.zip and the compressed image below. Follow README.md to start in demo mode." \
+            hyundai-portal-amd64.tar.gz setup.zip SHA256SUMS
+      - name: Mirror the image to the GitHub Container Registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
+          docker tag "$IMAGE" "${IMAGE%:*}:latest"
+          docker push "${IMAGE%:*}:latest"

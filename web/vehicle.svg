@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 220" fill="none">
+  <defs>
+    <linearGradient id="paint" x2="0" y2="1">
+      <stop stop-color="#d8f4ff"/><stop offset=".36" stop-color="#9ad9ff"/>
+      <stop offset=".55" stop-color="#74bde9"/><stop offset=".83" stop-color="#4184c4"/><stop offset="1" stop-color="#92d8fd"/>
+    </linearGradient>
+    <linearGradient id="glass" x2="1" y2=".25">
+      <stop stop-color="#182a45"/><stop offset=".6" stop-color="#436584"/><stop offset="1" stop-color="#142033"/>
+    </linearGradient>
+    <g id="tyre">
+      <circle r="33" fill="#111a28" stroke="#364155" stroke-width="3"/>
+      <circle r="24" stroke="#92a6bb" stroke-width="2" fill="#162536"/>
+      <path id="spoke" d="M-5-5 1-22 10-20 4-4Z" fill="#c5d5e3"/>
+      <use href="#spoke" transform="rotate(72)"/><use href="#spoke" transform="rotate(144)"/>
+      <use href="#spoke" transform="rotate(216)"/><use href="#spoke" transform="rotate(288)"/>
+      <circle r="6" fill="#44556b"/>
+    </g>
+  </defs>
+  <ellipse cx="208" cy="184" rx="184" ry="10" fill="#000" opacity=".23"/>
+  <path fill="#17283d" d="M21 136 390 123 393 159 354 169H55L27 162Z"/>
+  <path fill="url(#paint)" stroke="#6daad5" stroke-width="2" d="M23 146 22 121 39 108 107 94 168 53Q178 47 201 47H284L366 65 353 71 386 106 396 135 391 153 363 156Q357 109 321 109T279 157H134Q129 108 91 109T50 154L27 151Z"/>
+  <path fill="url(#glass)" d="M124 94 173 60Q182 54 202 54H277L338 71 306 91Z"/>
+  <path d="m210 52-9 42m76-40 11 39" stroke="#19283c" stroke-width="8"/>
+  <path d="M124 95 119 110 143 150H266L290 105 306 92M202 94 203 150" stroke="#355e83" stroke-opacity=".65"/>
+  <path d="M36 114 372 98" stroke="#deefff" stroke-width="2"/>
+  <path d="m186 111 10-1m64-3 10-1" stroke="#30516a" stroke-width="4" stroke-linecap="round"/>
+  <path d="M28 120 61 116 51 126 26 128Z" fill="#ecfbff"/>
+  <path d="m384 106-36 2 12 7 28-1Z" fill="#ef4859"/>
+  <path d="M23 139 40 137 35 147 23 146Z" fill="#253751"/>
+  <path d="M135 161H277" stroke="#f34851" stroke-width="3"/>
+  <use href="#tyre" x="91" y="151"/><use href="#tyre" x="321" y="151"/>
+</svg>

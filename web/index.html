@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Hyundai Portal</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%230a5bd9'/%3E%3Cpath d='M13 4 6 13h5l-1 7 7-9h-5z' fill='white'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" integrity="sha384-c6Rcwz4e4CITMbu/NBmnNS8yN2sC3cUElMEMfP3vqqKFp7GOYaaBBCqmaWBjmkjb" crossorigin="anonymous">
+<link rel="stylesheet" href="app.css">
+<script>
+  // Apply saved theme before first paint.
+  try { var t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
+</head>
+<body>
+<div id="app" class="app" hidden>
+  <aside class="sidebar" aria-label="Main">
+    <div class="brand"><span class="brand-mark" id="brand-mark"></span><span>Hyundai Portal</span></div>
+    <nav id="nav" class="nav"></nav>
+  </aside>
+  <div class="main-col">
+    <header class="topbar">
+      <h1 id="page-title">Dashboard</h1>
+      <div class="topbar-actions">
+        <button class="icon-btn" id="theme-btn" type="button" aria-label="Toggle light or dark theme"></button>
+        <button class="icon-btn" id="logout-btn" type="button" aria-label="Sign out"></button>
+      </div>
+    </header>
+    <div id="banner" class="banner" role="alert" hidden></div>
+    <main id="view" class="view" tabindex="-1"></main>
+    <footer id="footer" class="footer"></footer>
+  </div>
+  <nav id="tabbar" class="tabbar" aria-label="Main"></nav>
+</div>
+
+<div id="login" class="login" hidden>
+  <form class="login-card" id="login-form">
+    <span class="brand-mark big" id="login-mark"></span>
+    <h2>Hyundai Portal</h2>
+    <p class="muted">Enter the passcode to continue.</p>
+    <label class="sr-only" for="passcode">Passcode</label>
+    <input id="passcode" name="passcode" type="password" autocomplete="current-password" placeholder="Passcode" required>
+    <p class="form-error" id="login-error" role="alert"></p>
+    <button class="btn primary block" type="submit">Unlock portal</button>
+  </form>
+</div>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<dialog id="confirm" class="dialog"></dialog>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" integrity="sha384-NElt3Op+9NBMCYaef5HxeJmU4Xeard/Lku8ek6hoPTvYkQPh3zLIrJP7KiRocsxO" crossorigin="anonymous"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" integrity="sha384-bs/nf9FbdNouRbMiFcrcZfLXYPKiPaGVGplVbv7dLGECccEXDW+S3zjqSKR5ZEaD" crossorigin="anonymous"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

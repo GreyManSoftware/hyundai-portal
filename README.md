@@ -1,0 +1,82 @@
+# Hyundai Portal
+
+A self-hosted dashboard for one Hyundai and one household. Run it in Docker, open it on your computer or phone, and keep the history on your own server.
+
+**Unofficial community software.** Developed against a UK IONIQ 5 N using the [Hyundai Kia Connect API client](https://github.com/Hyundai-Kia-Connect/hyundai_kia_connect_api). Other cars, accounts and markets may behave differently. Hyundai does not sponsor or support this project.
+
+## What you get
+
+- Battery percentage, range, charging time, 12 V history, vehicle health and charge limits.
+- Trips, estimated journey efficiency, cost per journey and estimated cost to charge. Set your electricity price in pence per kWh under **Settings**.
+- Location samples on each status read, trip summaries, battery graphs with charging periods and holiday mode.
+- Locking, climate profiles, charging, battery conditioning and other controls where supported. Surround View includes capture, latest image retrieval and a pannable viewer.
+- Search for the UK 2025 IONIQ 5 N owner's manual. Check the model and year before using it. The car illustration is generic.
+
+## Quick start with Docker Compose
+
+Use Docker with Compose v2 and Linux containers. The downloadable image targets **linux/amd64**.
+
+1. Download **setup.zip** and **hyundai-portal-amd64.tar.gz** from the [latest release](https://github.com/GreyManSoftware/hyundai-portal/releases/latest). SHA256SUMS is provided for verification.
+2. Unzip **setup.zip** into a new directory. Place the compressed image in that directory and open a terminal there.
+3. Copy `.env.example` to `.env`. Set `PORTAL_PASSCODE` to a unique password of at least 12 characters. Keep `PORTAL_FAKE=1` for the first run. No vehicle credentials are needed for the demo.
+4. Run the following commands.
+
+```sh
+docker load -i hyundai-portal-amd64.tar.gz
+docker compose up -d --pull never
+```
+
+Open [localhost:8089](http://127.0.0.1:8089) and sign in with your portal password. Demo mode uses a simulated vehicle. The map, fonts, charts and manual search use external services.
+
+### Build from source instead
+
+```sh
+git clone https://github.com/GreyManSoftware/hyundai-portal.git
+cd hyundai-portal
+cp .env.example .env
+# Set PORTAL_PASSCODE in .env before starting.
+docker compose up -d --build
+```
+
+## Connect your own vehicle
+
+Read the risks below before connecting. In your local `.env` file, set the following values and run `docker compose up -d --force-recreate`. Keep secrets out of screenshots and bug reports.
+
+| Setting | Purpose |
+| --- | --- |
+| `PORTAL_FAKE=0` | Enable live access using the European connector. |
+| `HYUNDAI_USERNAME`, `HYUNDAI_PASSWORD` | Your own Hyundai login. Single-quote values containing `$` or `#`. |
+| `HYUNDAI_PIN` | Remote-control PIN if required by your account. |
+| `HYUNDAI_VIN` | Required when multiple cars are listed. Specify the VIN before first use for a stable selection. |
+| `PORTAL_CAPACITY_KWH` | Battery capacity used for estimates. Defaults to 84 kWh. |
+| `PORTAL_TIMEZONE` | IANA time zone for daily counters and trips. Defaults to Europe/London. |
+| `PORTAL_SOFT_LIMIT` | Estimated daily API call budget. Defaults to 150. |
+
+The dashboard checks cached status every six hours when parked and hourly while charging. Change both under **Settings**. Holiday mode pauses background polling. A manual refresh or control may wake the car. The portal cannot complete an interactive Hyundai one-time code prompt.
+
+One instance serves one car. Keep a single application process per volume. Demo and live history use separate directories. Changing the username or configured VIN selects another directory. A change in the vehicle ID within the same directory blocks access to the new vehicle. Use a new volume for a different car.
+
+## Privacy and limitations
+
+- Anyone signed in can see your location and images and operate supported controls. Use a strong password. The supplied configuration binds only to the Docker host's loopback address. For phone access, use a private VPN or an authenticated HTTPS reverse proxy. Keep the raw HTTP port off the public internet.
+- Your credentials are in your local environment file and visible to Docker administrators. The Docker volume stores login tokens, status, location samples, trips, command history and the latest camera capture in readable form. Protect the host and backups. Signing out ends browser access on that device. Background polling continues. Restarting the container invalidates all portal sessions.
+- Map tiles are requested from OpenStreetMap and can reveal the viewed area. The browser also loads Google Fonts and assets from cdnjs. Manual search fetches an index from Hyundai. No project-operated cloud relay is required.
+- Remote commands can affect a real vehicle. Verify the result in the car or official app if confirmation is unclear. Repeated polling or wake requests may contribute to 12 V drain, rate limits or loss of access. Unofficial endpoints may stop working. Check applicable service terms and use at your own risk.
+- Journey energy is estimated from battery readings or a recent average. Location samples can repeat an older fix. Estimates exclude charging losses and fixed fees. One tariff applies to all dates.
+
+## Updates and backups
+
+Keep the same project directory and Compose project name so Docker reuses the named volume. Before updating, let any queued commands finish, stop the service with `docker compose stop`, and back up the entire volume mounted at `/data` plus your local `.env` separately. Treat both as sensitive.
+
+For a downloaded release, replace `compose.yaml` from the new setup archive, preserve your `.env`, load the new image and repeat the startup command. For a source checkout, update the code and rebuild. Avoid `docker compose down -v` unless you intend to erase the volume. To roll back, restore the matching backup and previous image together.
+
+## Development
+
+```sh
+docker build --target test -t portal-test .
+docker run --rm --network none portal-test
+```
+
+The tests use simulated vehicles and require no Hyundai credentials. Version tags of the form `vX.Y.Z` trigger a Docker build and GitHub release. Report problems with the version, vehicle model and market. Remove credentials, tokens, VINs, coordinates, number plates and images before posting.
+
+[MIT licence](LICENSE). Third-party packages and external services retain their own licences and terms.
