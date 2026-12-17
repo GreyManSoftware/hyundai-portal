@@ -77,6 +77,15 @@ One instance serves one car. Keep a single application process per volume. Demo 
 
 ## Updates and backups
 
+Use **Settings → Backup → Download backup** while signed in. The download is a consistent SQLite snapshot checked for database integrity. Finish outstanding car commands first. Saved locations, history, cached trip details, settings, profiles, the latest saved camera image and the command log are included. Keep this unencrypted file private and download only over a trusted connection. Account login files, access tokens and browser sessions are excluded. Store your local configuration separately.
+
+To restore a trusted snapshot, put a copy named `backup.sqlite3` beside the Compose file in a fresh project with the same vehicle configuration and demo or live mode. Stop the old instance first. The following example uses a new project name and volume. The restore refuses to overwrite an existing data directory. Keep the previous volume until you have verified your history.
+
+```sh
+docker compose -p restored run --rm --no-deps -v "$PWD/backup.sqlite3:/backup.sqlite3:ro" portal python -m portal.backup restore /backup.sqlite3
+docker compose -p restored up -d
+```
+
 Keep the same project directory and Compose project name so Docker reuses the named volume. Before updating, let any queued commands finish, stop the service with `docker compose stop`, and back up the entire volume mounted at `/data` plus your local `.env` separately. Treat both as sensitive.
 
 For a downloaded release, replace `compose.yaml` from the new setup archive, preserve your `.env`, and repeat the startup command. For offline installs, load the matching image first. For a source checkout, update the code and rebuild. Avoid `docker compose down -v` unless you intend to erase the volume. To roll back, restore the matching backup and previous image together.

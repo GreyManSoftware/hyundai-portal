@@ -7,12 +7,18 @@ import hmac
 import logging
 import secrets
 import time
+import threading
+from datetime import datetime, timezone
+from tempfile import TemporaryDirectory
+from pathlib import Path
 from typing import Any
 
 from fastapi import Body, FastAPI, Query, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 
+from .backup import snapshot
 from .config import Settings
 from .hyundai import LoginBlocked
 from .manuals import ManualSearch
@@ -208,6 +214,36 @@ def create_app(settings: Settings | None = None, client: Any = None) -> FastAPI:
     @app.put("/api/settings")
     def settings_put(body: dict = Body(...)) -> dict[str, Any]:
         return portal.save_settings(body)
+
+    exporting = threading.Lock()
+
+    @app.post("/api/backup")
+    def backup(request: Request):
+        if request.headers.get("x-portal-backup") != "1":
+            return _err(400, "Use the backup button in Settings.")
+        if not exporting.acquire(blocking=False):
+            return _err(409, "Another backup is in progress.")
+        try:
+            tmp = TemporaryDirectory(dir=s.data_dir, prefix=".export-")
+            try:
+                copy = Path(tmp.name) / "snapshot.sqlite3"
+                snapshot(s.data_dir / "portal.db", copy)
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
+                output, suffix = copy, "sqlite3"
+                return FileResponse(output, filename=f"hyundai-{stamp}.{suffix}",
+                                    media_type="application/octet-stream",
+                                    headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+                                    background=BackgroundTask(tmp.cleanup))
+            except Exception:
+                tmp.cleanup()
+                raise
+        except ValueError as exc:
+            return _err(409, str(exc))
+        except Exception as exc:
+            logging.getLogger("portal").warning("backup failed (%s)", type(exc).__name__)
+            return _err(503, "Could not create a verified backup. Check storage and configuration.")
+        finally:
+            exporting.release()
 
     if s.web_dir.exists():
         app.mount("/", StaticFiles(directory=str(s.web_dir), html=True), name="web")

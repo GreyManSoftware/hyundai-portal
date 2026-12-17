@@ -448,6 +448,7 @@ def test_api_auth_and_flow(tmp_path):
     c = TestClient(app)
     assert c.get("/api/status").status_code == 401
     assert c.get("/api/history/soc").status_code == 401
+    assert c.post("/api/backup", headers={"X-Portal-Backup": "1"}).status_code == 401
     assert c.get("/api/history/location").status_code == 401
     assert c.post("/api/login", json={"passcode": "nope"}).status_code == 401
     assert c.post("/api/login", json={"passcode": TEST_PASSWORD}).status_code == 204
@@ -704,3 +705,31 @@ def test_manual_search_reports_unavailable_index(tmp_path, monkeypatch):
     response = client.get("/api/manuals/search", params={"q": "V2L"})
     assert response.status_code == 502
     assert "open Hyundai's manual" in response.json()["error"]
+
+def test_backup_round_trip(tmp_path, monkeypatch):
+    from portal.backup import restore
+
+    c = signed_in(create_app(demo_settings(tmp_path)))
+    assert c.get("/api/status").status_code == 200
+    assert c.put("/api/settings", json={"ratePence": 12.5}).is_success
+    (tmp_path / "token.json").write_text("excluded-from-snapshot")
+    assert c.post("/api/backup").status_code == 400
+    headers = {"X-Portal-Backup": "1"}
+    response = c.post("/api/backup", headers=headers)
+    assert response.status_code == 200
+    assert "no-store" in response.headers["cache-control"]
+    assert not list(tmp_path.glob(".export-*"))
+    path = tmp_path / "saved.sqlite3"
+    path.write_bytes(response.content)
+    assert b"excluded-from-snapshot" not in path.read_bytes()
+    with pytest.raises(ValueError, match="mode"):
+        restore(path, tmp_path / "wrong-mode", fake=False)
+    restored = tmp_path / "restored"
+    result = restore(path, restored, fake=True)
+    assert result["soc"] == result["aux12v"] == result["locations"] == 1
+    assert Store(restored / "portal.db").cache_get("settings", None)["ratePence"] == 12.5
+    with pytest.raises(FileExistsError):
+        restore(path, restored, fake=True)
+    assert c.post("/api/commands", json={"action": "lock"}).status_code == 202
+    assert c.post("/api/backup", headers=headers).status_code == 409
+    assert not list(tmp_path.glob(".export-*"))

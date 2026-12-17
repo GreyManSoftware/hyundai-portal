@@ -61,6 +61,42 @@ function electricityCard() {
   return c.el;
 }
 
+function backupCard() {
+  const c = card('Backup');
+  const summary = h('p', { class: 'muted small' }, 'Save battery and location history, cached trips, settings, climate profiles, commands and the latest camera capture.');
+  const button = h('button', { type: 'button', class: 'btn small', id: 'backup-download' }, 'Download backup');
+  const details = h('p', { class: 'muted small', role: 'status' }, 'This file contains private data, including saved locations and images. Store it securely. Account credentials and sign-in tokens are excluded.');
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    button.textContent = 'Checking backup…';
+    try {
+      const response = await fetch('/api/backup', { method: 'POST', headers: { 'X-Portal-Backup': '1' } });
+      if (!response.ok) {
+        if (response.status === 401) throw new Error('Sign in again to download a backup.');
+        throw new Error((await response.json()).error || 'Backup failed');
+      }
+      const blob = await response.blob();
+      const name = response.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1];
+      if (!blob.size || !name) throw new Error('The server did not return a backup.');
+      const url = URL.createObjectURL(blob);
+      const link = h('a', { href: url, download: name });
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      toast('Verified backup ready to save', 'ok', 3000);
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      button.textContent = 'Download backup';
+      button.disabled = false;
+    }
+  });
+  c.body.append(summary, button, details);
+  c.ready();
+  return c.el;
+}
+
 export function settingsPage(root) {
   const c = card('Display units', { sub: 'Saved on the service, so every device shows the same units.' });
   const rows = h('div', { class: 'settings-rows' });
@@ -190,6 +226,6 @@ export function settingsPage(root) {
   pc.body.append(...fields.map((field) => field.el));
   pc.ready();
   const electricity = electricityCard();
-  root.append(h('div', { class: 'grid' }, electricity, c.el, pc.el, holidayCard()));
+  root.append(h('div', { class: 'grid' }, electricity, c.el, pc.el, holidayCard(), backupCard()));
   if (location.hash.endsWith('/electricity')) electricity.querySelector('input').focus({ preventScroll: true });
 }
