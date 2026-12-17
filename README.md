@@ -16,17 +16,28 @@ A self-hosted dashboard for one Hyundai and one household. Run it in Docker, ope
 
 Use Docker with Compose v2 and Linux containers. The downloadable image targets **linux/amd64**.
 
-1. Download **setup.zip** and **hyundai-portal-amd64.tar.gz** from the [latest release](https://github.com/GreyManSoftware/hyundai-portal/releases/latest). SHA256SUMS is provided for verification.
-2. Unzip **setup.zip** into a new directory. Place the compressed image in that directory and open a terminal there.
-3. Copy `.env.example` to `.env`. Set `PORTAL_PASSCODE` to a unique password of at least 12 characters. Keep `PORTAL_FAKE=1` for the first run. No vehicle credentials are needed for the demo.
-4. Run the following commands.
+1. Download **[setup.zip](https://github.com/GreyManSoftware/hyundai-portal/releases/latest/download/setup.zip)**, unzip it into a new directory and open a terminal there.
+2. Copy `.env.example` to `.env`. Set `PORTAL_PASSCODE` to a unique password of at least 12 characters. Keep `PORTAL_FAKE=1` for the first run. No vehicle credentials are needed for the demo.
+3. Run `docker compose up -d`. Compose pulls the versioned public image from `ghcr.io/greymansoftware/hyundai-portal`.
+
+Open [localhost:8089](http://127.0.0.1:8089) and sign in with your portal password. Demo mode uses a simulated vehicle. The map, fonts, charts and manual search use external services.
+
+### Try a temporary demo without Compose
+
+In a POSIX shell, set `PORTAL_PASSCODE` in your environment first. This command removes the demo container and its temporary data when you stop it.
+
+```sh
+docker run --rm -p 127.0.0.1:8089:8089 -e PORTAL_FAKE=1 -e PORTAL_PASSCODE ghcr.io/greymansoftware/hyundai-portal:latest
+```
+
+### Install without registry access
+
+Download **hyundai-portal-amd64.tar.gz** alongside **setup.zip** from the [same release](https://github.com/GreyManSoftware/hyundai-portal/releases/latest). Verify both files against SHA256SUMS. Complete steps 1 and 2 above. In the directory containing your Compose file and compressed image, run the following commands.
 
 ```sh
 docker load -i hyundai-portal-amd64.tar.gz
 docker compose up -d --pull never
 ```
-
-Open [localhost:8089](http://127.0.0.1:8089) and sign in with your portal password. Demo mode uses a simulated vehicle. The map, fonts, charts and manual search use external services.
 
 ### Build from source instead
 
@@ -68,7 +79,7 @@ One instance serves one car. Keep a single application process per volume. Demo 
 
 Keep the same project directory and Compose project name so Docker reuses the named volume. Before updating, let any queued commands finish, stop the service with `docker compose stop`, and back up the entire volume mounted at `/data` plus your local `.env` separately. Treat both as sensitive.
 
-For a downloaded release, replace `compose.yaml` from the new setup archive, preserve your `.env`, load the new image and repeat the startup command. For a source checkout, update the code and rebuild. Avoid `docker compose down -v` unless you intend to erase the volume. To roll back, restore the matching backup and previous image together.
+For a downloaded release, replace `compose.yaml` from the new setup archive, preserve your `.env`, and repeat the startup command. For offline installs, load the matching image first. For a source checkout, update the code and rebuild. Avoid `docker compose down -v` unless you intend to erase the volume. To roll back, restore the matching backup and previous image together.
 
 ## Development
 

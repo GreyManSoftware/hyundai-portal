@@ -62,7 +62,7 @@ jobs:
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_REF_NAME"
           echo "IMAGE=$image" >> "$GITHUB_ENV"
-          docker build --target app -t "$image" .
+          docker build --platform linux/amd64 --provenance=false --target app -t "$image" .
           docker run --rm --network none "$image" python -c "from portal.main import app; import os; assert os.getuid() != 0"
           docker save "$image" | gzip -n > hyundai-portal-amd64.tar.gz
           mkdir setup
@@ -77,13 +77,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Hyundai Portal $GITHUB_REF_NAME" \
-            --notes "Self-hosted Docker edition for Linux amd64. Download setup.zip and the compressed image below. Follow README.md to start in demo mode." \
+            --notes "Download setup.zip for Docker Compose on Linux amd64. Follow README.md to start in demo mode. The compressed image is optional for offline installs." \
             hyundai-portal-amd64.tar.gz setup.zip SHA256SUMS
       - name: Mirror the image to the GitHub Container Registry
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$IMAGE"
+          docker push --platform linux/amd64 "$IMAGE"
           docker tag "$IMAGE" "${IMAGE%:*}:latest"
-          docker push "${IMAGE%:*}:latest"
+          docker push --platform linux/amd64 "${IMAGE%:*}:latest"
