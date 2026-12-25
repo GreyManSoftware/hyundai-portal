@@ -51,6 +51,20 @@ def test_snapshot_reports_positive_charging_estimate(duration, expected):
     assert snapshot(vehicle)["charging"]["remainingMinutes"] == expected
 
 
+@pytest.mark.parametrize("level,percent", [(1, 100), (2, 90), (3, 60), (0, None), (None, None)])
+def test_ac_charge_speed_maps_to_hyundai_levels(tmp_path, level, percent):
+    assert snapshot(SimpleNamespace(ev_charging_current=level))["charging"]["acSpeedPercent"] == percent
+    if percent is None:
+        return
+    client = HyundaiClient(Settings(data_dir=tmp_path))
+    sent = []
+    client._ensure = lambda: None
+    client._vid = "car"
+    client._vm = SimpleNamespace(set_charging_current=lambda vid, value: sent.append((vid, value)))
+    client.send("set_ac_charge_speed", {"percent": percent})
+    assert sent == [("car", level)]
+
+
 @pytest.mark.parametrize("operating_flag,expected", [(1, True), (0, False), (None, None), (2, None)])
 def test_snapshot_uses_the_conditioning_operating_flag(operating_flag, expected):
     battery = {"BatteryPreCondition": {"Status": 3}}
@@ -72,6 +86,10 @@ def make(tmp_path, **kw):
     ("set_charge_limits", {"ac": 80, "dc": 90}, True),
     ("set_charge_limits", {"ac": 85, "dc": 90}, False),
     ("set_charge_limits", {"ac": 40, "dc": 90}, False),
+    ("set_ac_charge_speed", {"percent": 60}, True),
+    ("set_ac_charge_speed", {"percent": 80}, False),
+    ("set_ac_charge_speed", {"percent": True}, False),
+    ("set_ac_charge_speed", None, False),
     ("climate_start", {"tempC": 21.5, "durationMin": 10}, True),
     ("climate_start", {"tempC": 21.3}, False),
     ("climate_start", {"tempC": 35}, False),
@@ -93,6 +111,7 @@ def test_validate(action, params, ok):
     ("unlock", {}, ("security", "locked"), False),
     ("port_open", {}, ("charging", "portOpen"), True),
     ("set_charge_limits", {"ac": 80, "dc": 70}, ("charging", "limitDc"), 70),
+    ("set_ac_charge_speed", {"percent": 60}, ("charging", "acSpeedPercent"), 60),
     ("climate_start", {"tempC": 22}, ("climate", "on"), True),
     ("battery_conditioning_start", {}, ("charging", "batteryConditioningActive"), True),
     ("battery_conditioning_stop", {}, ("charging", "batteryConditioningActive"), False),
@@ -110,17 +129,21 @@ def test_command_confirmed_by_state(tmp_path, action, params, field, expected):
     assert p.location_history(1, 0)["points"][0]["t"] == p.status()["fetchedAt"]
 
 
-@pytest.mark.parametrize("action", ["battery_conditioning_start", "battery_conditioning_stop"])
-def test_battery_conditioning_reports_command_acceptance(tmp_path, action):
+@pytest.mark.parametrize("action,params,field", [
+    ("battery_conditioning_start", {}, "batteryConditioningActive"),
+    ("battery_conditioning_stop", {}, "batteryConditioningActive"),
+    ("set_ac_charge_speed", {"percent": 90}, "acSpeedPercent"),
+])
+def test_unreported_state_is_confirmed_by_acceptance(tmp_path, action, params, field):
     p, client, _ = make(tmp_path)
-    client.state["charging"]["batteryConditioningActive"] = None
+    client.state["charging"][field] = None
     p.poll_once()
     sent = []
     client.send = lambda name, params: sent.append((name, params))
     client.read_status = lambda: pytest.fail("acceptance does not require a vehicle status read")
-    cid = p.submit(action, None)
+    cid = p.submit(action, params)
     p.run_command(cid)
-    assert sent == [(action, {})]
+    assert sent == [(action, params)]
     cmd = p.command(cid)
     assert cmd["status"] == "confirmed"
     assert cmd["message"] == "Hyundai accepted the command"

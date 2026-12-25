@@ -188,6 +188,37 @@ export function chargeLimits({ compact = false } = {}) {
   return { el };
 }
 
+// ---------- AC charging speed ----------
+/** Hyundai offers three steps only. AC charging; rapid DC charging is unaffected. */
+export function acChargeSpeed() {
+  const ACTION = 'set_ac_charge_speed';
+  const seg = h('div', { class: 'seg seg-fill', role: 'group', 'aria-label': 'AC charging speed' });
+  const msg = h('p', { class: 'muted small', 'aria-live': 'polite' });
+  let current = null, ready = false;
+  const buttons = [[100, 'Maximum'], [90, 'Reduced'], [60, 'Minimum']].map(([percent, name]) => {
+    const b = h('button', { type: 'button', onclick: async () => {
+      if (percent === current) return;
+      if (await confirmDialog({ title: 'Change AC charging speed?', body: `Limit AC charging to ${percent}% of maximum. Hyundai may wake the car to apply it.`, confirmLabel: `Set ${percent}%` })) runCommand(ACTION, { percent });
+    } }, `${name} ${percent}%`);
+    seg.append(b);
+    return [percent, b];
+  });
+  function paint() {
+    const e = entryFor(ACTION), busy = !!e && isActive(e.status);
+    for (const [percent, b] of buttons) {
+      b.setAttribute('aria-pressed', String(percent === current));
+      b.disabled = !ready || busy;
+    }
+    msg.textContent = e ? `${STATUS_LABEL[e.status]}${e.message ? ` · ${e.message}` : ''}`
+      : ready && current === null ? "The car hasn't reported its current setting."
+        : 'AC charging only. Rapid (DC) charging is not affected.';
+  }
+  onCommands(paint);
+  onStatus((s) => { ready = !!s; current = s?.charging?.acSpeedPercent ?? null; paint(); });
+  paint();
+  return h('div', { class: 'ac-speed' }, seg, msg);
+}
+
 // ---------- map ----------
 const PIN = '<svg viewBox="0 0 40 48" width="34" height="41" aria-hidden="true"><path d="M20 46S4 31 4 18a16 16 0 0 1 32 0c0 13-16 28-16 28z" fill="var(--accent)" stroke="#fff" stroke-width="2.5"/><path d="M12 22v-4l2.2-5.2a1.8 1.8 0 0 1 1.7-1.1h8.2a1.8 1.8 0 0 1 1.7 1.1L28 18v4z" fill="#fff"/><circle cx="15.5" cy="24" r="2" fill="#fff"/><circle cx="24.5" cy="24" r="2" fill="#fff"/></svg>';
 

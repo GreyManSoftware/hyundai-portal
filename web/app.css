@@ -468,8 +468,11 @@ select { font: inherit; color: var(--text); background: var(--surface); border: 
 
 /* ---------- climate profiles, 12 V warning, seats ---------- */
 .chip.warn { background: color-mix(in srgb, var(--warn, #f5a524) 18%, transparent); color: var(--warn, #f5a524); font-weight: 600; }
-.seats .seg { display: flex; width: 100%; }
-.seats .seg button { flex: 1; }
+.seats .seg, .seg-fill { display: flex; width: 100%; }
+.seats .seg button, .seg-fill button { flex: 1; }
+.ac-speed .small { margin: 8px 0 0; }
+.seg button:disabled { cursor: default; opacity: .6; }
+@media (max-width: 480px) { .seg-fill button { padding: 8px 6px; font-size: 13px; } }
 .stack { display: grid; gap: var(--gap); align-content: start; }
 .save-profile { display: flex; gap: 10px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
 .save-profile .btn { width: auto; flex: 0 0 auto; height: 44px; padding: 0 16px; }

@@ -5,7 +5,7 @@ import { api } from './api.js';
 import { profileButtons } from './profiles.js';
 import { onStatus } from './store.js';
 import { cost, rateLink } from './electricity.js';
-import { card, cmdButton, holdButton, batteryRing, chargeLimits, carMap, themedChart } from './widgets.js';
+import { card, cmdButton, holdButton, batteryRing, chargeLimits, acChargeSpeed, carMap, themedChart } from './widgets.js';
 
 export const CLIMATE_DEFAULTS = { tempC: 21, durationMin: 10, defrost: false, steeringHeat: false, rearHeat: false, seats: { driver: 0, passenger: 0, rearLeft: 0, rearRight: 0 } };
 
@@ -130,6 +130,7 @@ export function chargingCard({ controls = false } = {}) {
     c.body.append(
       h('div', { class: 'row-actions' },
         cmdButton({ resolve: R.portToggle }).el, cmdButton({ variant: 'primary', resolve: R.chargeToggle }).el),
+      h('h3', { class: 'sub' }, 'AC charging speed'), acChargeSpeed(),
       h('h3', { class: 'sub' }, 'Battery conditioning'),
       h('div', { class: 'row-actions' },
         cmdButton({ resolve: () => conditioningAction(false) }).el,

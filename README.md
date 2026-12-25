@@ -6,7 +6,7 @@ A self-hosted dashboard for one Hyundai and one household. Run it in Docker, ope
 
 ## What you get
 
-- Battery percentage, range, charging time, 12 V history, vehicle health and charge limits.
+- Battery percentage, range, charging time, 12 V history, vehicle health, charge limits and AC charging speed (100%, 90% or 60%).
 - Trips, estimated journey efficiency, cost per journey and estimated cost to charge. Set your electricity price in pence per kWh under **Settings**.
 - Location samples on each status read, trip summaries, battery graphs with charging periods and holiday mode.
 - Locking, climate profiles, charging, battery conditioning and other controls where supported. Surround View includes capture, latest image retrieval and a pannable viewer.

@@ -12,6 +12,7 @@ export const STATUS_LABEL = {
 export const ACTION_LABEL = {
   lock: 'Lock', unlock: 'Unlock', port_open: 'Open charge port', port_close: 'Close charge port',
   charge_start: 'Start charging', charge_stop: 'Stop charging', set_charge_limits: 'Set charge limits',
+  set_ac_charge_speed: 'Set AC charging speed',
   battery_conditioning_start: 'Start battery conditioning', battery_conditioning_stop: 'Stop battery conditioning',
   climate_start: 'Start climate', climate_stop: 'Stop climate', hazard: 'Hazard lights',
   hazard_horn: 'Hazards + horn', refresh: 'Refresh from car',

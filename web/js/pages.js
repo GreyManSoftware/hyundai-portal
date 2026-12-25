@@ -91,6 +91,7 @@ function charging(root) {
       ['Charge port', c.portOpen == null ? DASH : c.portOpen ? 'Open' : 'Closed'],
       ['AC limit', c.limitAc == null ? DASH : `${c.limitAc}%`],
       ['DC limit', c.limitDc == null ? DASH : `${c.limitDc}%`],
+      ['AC charging speed', c.acSpeedPercent == null ? DASH : `${c.acSpeedPercent}%`],
     ]));
     info.ready();
   });
@@ -384,7 +385,8 @@ function log(root) {
         h('thead', null, h('tr', null, ['Time', 'Action', 'Status', 'Message'].map((x) => h('th', { scope: 'col' }, x)))),
         h('tbody', null, items.map((x) => h('tr', null,
           h('td', { class: 'nowrap' }, fmtDateTime(x.createdAt)),
-          h('td', null, ACTION_LABEL[x.action] || x.action, x.action === 'set_charge_limits' && x.params ? h('div', { class: 'muted small' }, `AC ${x.params.ac}% · DC ${x.params.dc}%`) : null),
+          h('td', null, ACTION_LABEL[x.action] || x.action, x.action === 'set_charge_limits' && x.params ? h('div', { class: 'muted small' }, `AC ${x.params.ac}% · DC ${x.params.dc}%`) : null,
+            x.action === 'set_ac_charge_speed' && x.params ? h('div', { class: 'muted small' }, `${x.params.percent}%`) : null),
           h('td', null, h('span', { class: `pill st-${x.status}` }, STATUS_LABEL[x.status] || x.status)),
           h('td', { class: 'muted' }, x.message || DASH)))))) : h('p', { class: 'muted' }, 'No commands yet.'));
     } catch (e) { if (alive()) c.body.replaceChildren(h('p', { class: 'muted' }, `Unavailable: ${e.message}`)); }

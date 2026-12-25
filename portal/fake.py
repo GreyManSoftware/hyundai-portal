@@ -19,7 +19,7 @@ BASE: dict[str, Any] = {
     "battery": {"soc": 93, "rangeValue": 182, "rangeUnit": "mi", "aux12v": 82},
     "charging": {"charging": False, "pluggedIn": None, "powerKw": 0.0,
                  "remainingMinutes": None, "batteryConditioningActive": False,
-                 "limitAc": 100, "limitDc": 80, "portOpen": False},
+                 "limitAc": 100, "limitDc": 80, "acSpeedPercent": 100, "portOpen": False},
     "security": {"locked": True, "hoodOpen": False, "trunkOpen": False,
                  "windowsOpen": {"frontLeft": False, "frontRight": False,
                                  "rearLeft": False, "rearRight": False}},
@@ -93,6 +93,8 @@ class FakeClient:
         elif action == "set_charge_limits":
             self.state["charging"]["limitAc"] = int(params["ac"])
             self.state["charging"]["limitDc"] = int(params["dc"])
+        elif action == "set_ac_charge_speed":
+            self.state["charging"]["acSpeedPercent"] = int(params["percent"])
         self.state["carUpdatedAt"] = _now()
         return f"fake:{action}"
 

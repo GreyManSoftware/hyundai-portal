@@ -86,6 +86,9 @@ EXPECT: dict[str, tuple[Callable[[dict, dict], bool], str] | None] = {
         lambda s, p: _get(s, "charging", "limitAc") == p["ac"] and _get(s, "charging", "limitDc") == p["dc"],
         "Charge limits updated",
     ),
+    "set_ac_charge_speed": (
+        lambda s, p: _get(s, "charging", "acSpeedPercent") == p["percent"], "AC charging speed updated",
+    ),
     "climate_start": (lambda s, p: _get(s, "climate", "on") is True, "Climate on"),
     "climate_stop": (lambda s, p: _get(s, "climate", "on") is False, "Climate off"),
     "hazard": None,
@@ -93,6 +96,14 @@ EXPECT: dict[str, tuple[Callable[[dict, dict], bool], str] | None] = {
     "surround_capture": None,
     "surround_load": None,
     "refresh": None,
+}
+
+
+# Charging fields some cars don't report: without one, Hyundai's acceptance is all we can confirm.
+OPTIONAL_STATE = {
+    "battery_conditioning_start": "batteryConditioningActive",
+    "battery_conditioning_stop": "batteryConditioningActive",
+    "set_ac_charge_speed": "acSpeedPercent",
 }
 
 
@@ -110,6 +121,10 @@ def validate(action: str, params: dict[str, Any] | None) -> dict[str, Any]:
             if not isinstance(v, int) or v < 50 or v > 100 or v % 10:
                 raise BadRequest(f"Charge limit '{k}' must be 50–100 in steps of 10.")
         return {"ac": p["ac"], "dc": p["dc"]}
+    if action == "set_ac_charge_speed":
+        if type(p.get("percent")) is not int or p["percent"] not in AC_SPEED_PERCENTS:
+            raise BadRequest("AC charging speed must be 100, 90 or 60%.")
+        return {"percent": p["percent"]}
     if action == "climate_start":
         t = p.get("tempC", 21)
         if not isinstance(t, (int, float)) or t < 16 or t > 30 or (t * 2) % 1:
@@ -127,6 +142,7 @@ def validate(action: str, params: dict[str, Any] | None) -> dict[str, Any]:
     return {}
 
 
+AC_SPEED_PERCENTS = (100, 90, 60)  # the only steps Hyundai offers
 UNIT_CHOICES = {
     "distance": ("mi", "km"),          # also sets speed (mph / km/h)
     "temperature": ("C", "F"),
@@ -348,9 +364,9 @@ class Portal:
             self._account()
 
         expect = EXPECT.get(action)
-        if action in ("battery_conditioning_start", "battery_conditioning_stop"):
+        if action in OPTIONAL_STATE:
             with self._lock:
-                if _get(self._status or {}, "charging", "batteryConditioningActive") is None:
+                if _get(self._status or {}, "charging", OPTIONAL_STATE[action]) is None:
                     expect = None
         if expect is None:
             self._update(cmd, "confirmed", "Hyundai accepted the command", done=True)

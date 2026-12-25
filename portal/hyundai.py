@@ -198,6 +198,8 @@ class HyundaiClient:
                 return vm.stop_battery_conditioning(vid)
             if action == "set_charge_limits":
                 return vm.set_charge_limits(vid, ac=int(params["ac"]), dc=int(params["dc"]))
+            if action == "set_ac_charge_speed":
+                return vm.set_charging_current(vid, AC_SPEED_LEVELS[int(params["percent"])])
             if action == "climate_start":
                 steering = bool(params.get("steeringHeat"))
                 rear = bool(params.get("rearHeat"))
@@ -319,6 +321,14 @@ def _seat(level: Any) -> int:
     return {0: 0, 1: 6, 2: 7, 3: 8}.get(int(level or 0), 0)
 
 
+# Hyundai's AC charging current levels, keyed by the share of maximum current.
+AC_SPEED_LEVELS = {100: 1, 90: 2, 60: 3}
+
+
+def _ac_speed_percent(level: Any) -> int | None:
+    return next((percent for percent, value in AC_SPEED_LEVELS.items() if value == level), None)
+
+
 def _iso(value: Any) -> str | None:
     if isinstance(value, dt.datetime):
         if value.tzinfo is None:
@@ -379,6 +389,7 @@ def snapshot(v: Any) -> dict[str, Any]:
             "batteryConditioningActive": _battery_conditioning_active(g("data")),
             "limitAc": g("ev_charge_limits_ac"),
             "limitDc": g("ev_charge_limits_dc"),
+            "acSpeedPercent": _ac_speed_percent(g("ev_charging_current")),
             "portOpen": g("ev_charge_port_door_is_open"),
         },
         "security": {
