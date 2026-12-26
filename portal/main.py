@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 
+from .autolock import Schedule
 from .backup import snapshot
 from .config import Settings
 from .hyundai import LoginBlocked
@@ -127,6 +128,20 @@ def create_app(settings: Settings | None = None, client: Any = None) -> FastAPI:
         r = Response(status_code=204)
         r.delete_cookie(COOKIE)
         return r
+
+    @app.get("/api/auto-lock")
+    def auto_lock(response: Response) -> dict:
+        response.headers["Cache-Control"] = "private, no-store"
+        return {**portal.auto_lock(), "timezone": s.timezone}
+
+    @app.put("/api/auto-lock")
+    def save_auto_lock(schedule: Schedule) -> dict:
+        return {**portal.save_auto_lock(schedule), "timezone": s.timezone}
+
+    @app.get("/api/auto-lock/suggestions")
+    def suggested_places(response: Response) -> dict:
+        response.headers["Cache-Control"] = "private, no-store"
+        return {"places": portal.suggested_places()}
 
     @app.get("/api/status")
     def status() -> dict[str, Any]:

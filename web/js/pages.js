@@ -8,6 +8,7 @@ import { settingsPage } from './settings.js';
 import { manualsPage } from './manuals.js';
 import { batteryHistoryLink, batteryHistoryPage } from './battery-history.js';
 import { locationPage } from './location.js';
+import { autoLockCard } from './auto-lock.js';
 import { surroundViewPage } from './surround-view.js';
 import { onProfiles, saveProfile, deleteProfile, describe } from './profiles.js';
 import { onStatus } from './store.js';
@@ -46,7 +47,7 @@ function controlRow(title, desc, ...controls) {
   return h('div', { class: 'ctl-row' }, h('div', { class: 'ctl-text' }, h('h3', null, title), h('p', { class: 'muted small' }, desc)), h('div', { class: 'cmd-grid' }, controls));
 }
 function controls(root) {
-  const doors = card('Doors');
+  const doors = card('Doors', { actions: h('a', { class: 'link', href: '#/schedules' }, 'Auto-lock schedules') });
   doors.body.append(
     controlRow('Lock', 'Confirmed when the car reports locked.', cmdButton({ variant: 'primary', resolve: R.lock }).el),
     controlRow('Unlock', 'Press and hold for 1.5 s. Confirmed when the car reports unlocked.', holdButton({}).el));
@@ -219,7 +220,7 @@ function schedules(root) {
       h('div', { class: 'muted' }, `Time ${fmtClockStr(d.time)} · Climate ${d.climate ? 'on' : 'off'}${d.climate && d.tempC != null ? ` at ${fmtTemp(d.tempC)}` : ''}`)))));
     off.ready(); dep.ready();
   });
-  root.append(grid(span(5, off.el), span(7, dep.el)));
+  root.append(grid(autoLockCard(), span(5, off.el), span(7, dep.el)));
 }
 
 // ---------- trips ----------

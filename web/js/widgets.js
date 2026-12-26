@@ -222,7 +222,7 @@ export function acChargeSpeed() {
 // ---------- map ----------
 const PIN = '<svg viewBox="0 0 40 48" width="34" height="41" aria-hidden="true"><path d="M20 46S4 31 4 18a16 16 0 0 1 32 0c0 13-16 28-16 28z" fill="var(--accent)" stroke="#fff" stroke-width="2.5"/><path d="M12 22v-4l2.2-5.2a1.8 1.8 0 0 1 1.7-1.1h8.2a1.8 1.8 0 0 1 1.7 1.1L28 18v4z" fill="#fff"/><circle cx="15.5" cy="24" r="2" fill="#fff"/><circle cx="24.5" cy="24" r="2" fill="#fff"/></svg>';
 
-export function carMap({ zoom = 15, cls = '' } = {}) {
+export function carMap({ zoom = 15, cls = '', pick } = {}) {
   const el = h('div', { class: `map ${cls}`, role: 'region', 'aria-label': 'Map showing the car location' });
   let map = null, marker = null, dots = null, pending = null, pendingHistory = null;
   function init() {
@@ -231,6 +231,7 @@ export function carMap({ zoom = 15, cls = '' } = {}) {
     map = L.map(el, { zoomControl: true, attributionControl: true, scrollWheelZoom: false, preferCanvas: true });
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
     dots = L.layerGroup().addTo(map);
+    if (pick) map.on('click', e => pick(e.latlng.lat, e.latlng.wrap().lng));
     if (pendingHistory) pendingHistory();
     if (pending) pending();
     pendingHistory = pending = null;
@@ -265,7 +266,17 @@ export function carMap({ zoom = 15, cls = '' } = {}) {
   // Wait until attached to the DOM, then create the map.
   const t = setInterval(() => { if (el.isConnected) { clearInterval(t); init(); } }, 30);
   onCleanup(() => { clearInterval(t); if (map) map.remove(); map = null; });
-  return { el, update, history };
+  function area(lat, lon, radius) {
+    if (!map) { pending = () => area(lat, lon, radius); return; }
+    map.invalidateSize();
+    dots.clearLayers();
+    if (!radius) { map.setView([lat, lon], 2, { animate: false }); return; }
+    map.setView([lat, lon], zoom, { animate: false });
+    const circle = L.circle([lat, lon], { radius, weight: 2, fillOpacity: 0.18 }).addTo(dots);
+    L.circleMarker([lat, lon], { radius: 5, color: '#fff', fillColor: '#1068dc', fillOpacity: 1 }).addTo(dots);
+    map.fitBounds(circle.getBounds(), { padding: [18, 18], maxZoom: 18, animate: false });
+  }
+  return { el, update, history, area };
 }
 
 // ---------- charts ----------

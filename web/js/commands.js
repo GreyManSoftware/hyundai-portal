@@ -7,9 +7,10 @@ export const ACTIVE = ['queued', 'sending', 'waiting'];
 export const isActive = (s) => ACTIVE.includes(s);
 export const STATUS_LABEL = {
   queued: 'Queued…', sending: 'Sending…', waiting: 'Waiting for car…',
-  confirmed: 'Confirmed ✓', unconfirmed: 'Not confirmed', failed: 'Failed',
+  confirmed: 'Confirmed ✓', unconfirmed: 'Not confirmed', failed: 'Failed', skipped: 'Skipped',
 };
 export const ACTION_LABEL = {
+  auto_lock: 'Scheduled door lock',
   lock: 'Lock', unlock: 'Unlock', port_open: 'Open charge port', port_close: 'Close charge port',
   charge_start: 'Start charging', charge_stop: 'Stop charging', set_charge_limits: 'Set charge limits',
   set_ac_charge_speed: 'Set AC charging speed',
@@ -51,6 +52,7 @@ function finish(e, c) {
   e.message = c.message;
   const label = ACTION_LABEL[e.action] || e.action;
   if (c.status === 'confirmed') toast(`${label}: ${c.message || 'confirmed'}`, 'ok');
+  else if (c.status === 'skipped') toast(`${label} skipped. ${c.message || ''}`);
   else if (c.status === 'unconfirmed') toast(`${label}: not confirmed. ${c.message || ''}`.trim(), 'warn', 7000);
   else toast(`${label} failed. ${c.message || ''}`.trim(), 'error', 8000);
   notify();

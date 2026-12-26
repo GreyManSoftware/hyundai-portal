@@ -21,6 +21,7 @@ BASE: dict[str, Any] = {
                  "remainingMinutes": None, "batteryConditioningActive": False,
                  "limitAc": 100, "limitDc": 80, "acSpeedPercent": 100, "portOpen": False},
     "security": {"locked": True, "hoodOpen": False, "trunkOpen": False,
+                 "drivingReady": False, "doorsOpen": [False] * 4,
                  "windowsOpen": {"frontLeft": False, "frontRight": False,
                                  "rearLeft": False, "rearRight": False}},
     "health": {"tyreWarning": False, "warnings": [], "odometerValue": 5000,
@@ -64,7 +65,11 @@ class FakeClient:
 
     def force_refresh(self) -> dict[str, Any]:
         self.state["carUpdatedAt"] = _now()
+        self.state["location"]["updatedAt"] = _now()
         return self.read_status()
+
+    def refresh_position(self, vehicle_id: str) -> dict | None:
+        return None  # The demo already updates GPS during force_refresh.
 
     def surround_view(self, *, capture: bool):
         from PIL import Image, ImageDraw

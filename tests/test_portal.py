@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from portal.autolock import Rule, Schedule
 from portal.config import Settings
 from portal.energy import estimate_trips
 from portal.fake import FakeClient
@@ -170,6 +171,181 @@ def test_command_confirmed_by_final_full_refresh(tmp_path):
     cid = p.submit("unlock", None)
     p.run_command(cid)
     assert p.command(cid)["status"] == "confirmed" and "full refresh" in p.command(cid)["message"]
+
+
+def lock_config(client):
+    point = client.state["location"]
+    return Schedule(revision=0, places=[{"id": "p", "name": "Test", "radius": 100,
+                                         "lat": point["lat"], "lon": point["lon"]}],
+                    rules=[Rule(id="r", place="p", enabled=True, start="12:00", end="16:00", days=[1])])
+
+
+def fresh(client, clock):
+    stamp = dt.datetime.fromtimestamp(clock(), dt.UTC).isoformat()
+    client.state["carUpdatedAt"] = client.state["location"]["updatedAt"] = stamp
+    return client.read_status()
+
+
+@pytest.mark.parametrize("calendar", [{"days": [1]}, {"date": "2026-11-17"}])
+def test_lock_window_uses_start_day(calendar):
+    r = Rule(id="r", place="p", enabled=True, start="22:00", end="07:00", **calendar)
+    for value, expected in [("17T21:59", False), ("17T22:00", True), ("18T06:59", True),
+                            ("18T07:00", False), ("18T22:00", False)]:
+        assert r.active(dt.datetime.fromisoformat("2026-11-" + value)) == expected
+
+
+def test_auto_lock_lifecycle(tmp_path):
+    p, client, clock = make(tmp_path)
+    client.state["security"]["locked"] = False
+    p.poll_once()
+    assert not p.commands(1)
+    config = lock_config(client)
+    config.rules.append(config.rules[0].model_copy(update={"id": "other"}))
+    p.save_auto_lock(config)
+    assert p._lock_poll_at(clock()) == clock()
+    client.state["location"]["lat"] += .01
+    p.poll_once()
+    assert not p.commands(1)
+    assert p._lock_poll_at(clock()) == clock() + 1800
+    clock.sleep(1800)
+    client.state["location"]["lat"] -= .01
+    client.force_refresh = lambda: fresh(client, clock)
+    p.poll_once()
+    p.poll_once()
+    assert len(p.commands(5)) == 1
+    cid = p._q.get_nowait()
+    p.run_command(cid)
+    assert p.command(cid)["status"] == "confirmed"
+    assert client.state["security"]["locked"] is True
+    assert p.status()["service"]["nextPollAt"] == dt.datetime.fromtimestamp(
+        clock() + 21600, dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert p._lock_poll_at(clock() + 7 * 86400) == clock() + 7 * 86400
+    client.state["security"]["locked"] = False
+    clock.sleep(1200)
+    p.poll_once()
+    assert p._q.get_nowait() != cid
+    assert p._lock_poll_at(clock()) == clock() + 1800
+    with pytest.raises(BadRequest):
+        p.submit("auto_lock", {})
+
+
+@pytest.mark.parametrize("case", ["driving", "unknown", "door", "boot", "stale", "away", "changed",
+                                  "holiday", "disabled", "quota", "expired", "manual", "ended"])
+def test_auto_lock_fails_closed(tmp_path, case):
+    p, client, clock = make(tmp_path)
+    p.poll_once()
+    config = lock_config(client)
+    if case == "ended":
+        config.rules[0].end = "12:01"
+    p.save_auto_lock(config)
+    client.state["security"]["locked"] = False
+    client.state["location"]["updatedAt"] = None
+    p.poll_once()
+    cid = p._q.get_nowait()
+    if case == "quota":
+        p.store.add_calls(p._today(), 200)
+    if case == "expired":
+        clock.sleep(120)
+    if case == "manual":
+        p.submit("unlock", {})
+
+    def refresh():
+        assert case not in ("quota", "manual", "expired")
+        snap = fresh(client, clock)
+        if case == "driving":
+            snap["security"]["drivingReady"] = True
+        if case == "unknown":
+            snap["security"].pop("drivingReady")
+        if case == "door":
+            snap["security"]["doorsOpen"][2] = True
+        if case == "boot":
+            snap["security"]["trunkOpen"] = True
+        if case == "stale":
+            snap["location"]["updatedAt"] = "2026-11-17T11:30:00Z"
+        if case == "away":
+            snap["location"]["lat"] += .02
+        if case == "changed":
+            snap["vehicle"]["id"] = "different"
+        if case == "holiday":
+            p.save_settings({"holiday": {"manual": True}})
+        if case == "disabled":
+            config.revision = 1
+            config.rules[0].enabled = False
+            p.save_auto_lock(config)
+        if case == "ended":
+            clock.sleep(60)
+        return snap
+
+    client.force_refresh = refresh
+    client.send = lambda *_: pytest.fail("Unsafe lock")
+    p.run_command(cid)
+    assert p.command(cid)["status"] == "skipped"
+    assert p.command(cid)["message"]
+
+
+def test_frequent_places_merge_drift_and_count_returns(tmp_path):
+    p, client, clock = make(tmp_path)
+    assert p.suggested_places() == []
+    loc = client.state["location"]
+    for index, delta in enumerate([0, .0001, .0002, .02, .02, 0, .01, .0003]):
+        p.store.add_location(clock() - index, {**loc, "lat": loc["lat"] + delta})
+    suggestions = p.suggested_places()
+    assert len(suggestions) == 1 and suggestions[0]["visits"] == 3
+    p.poll_once()
+    p.save_auto_lock(lock_config(client))
+    assert p.suggested_places() == []
+
+
+@pytest.mark.parametrize("offset,expected", [(0, "confirmed"), (.01, "skipped"), (None, "skipped")])
+def test_auto_lock_checks_gps_separately_when_only_location_is_stale(tmp_path, offset, expected):
+    p, client, clock = make(tmp_path)
+    p.poll_once()
+    p.save_auto_lock(lock_config(client))
+    client.state["security"]["locked"] = False
+    location = fresh(client, clock)["location"]
+    client.state["location"]["updatedAt"] = None
+    client.force_refresh = lambda: pytest.fail("Already have current car data")
+    client.refresh_position = lambda vid: None if offset is None else {**location, "lat": location["lat"] + offset}
+    p.poll_once()
+    cid = p._q.get_nowait()
+    p.run_command(cid)
+    assert p.command(cid)["status"] == expected
+    assert client.state["security"]["locked"] == (expected == "confirmed")
+
+
+def test_position_verification_uses_utc_fix_and_bound_vehicle(tmp_path):
+    from hyundai_kia_connect_api.GspaApiEU import GspaApiEU
+    from unittest.mock import Mock
+
+    api = Mock(spec=GspaApiEU)
+    api._gspa_get.return_value = {"time": "20260701120000.000"}
+    api._get_location_stored_status.return_value = {"time": "20260701110000.000", "coord": {"lat": 52, "lon": 1}}
+    client = HyundaiClient(Settings(data_dir=tmp_path))
+    client._ensure = lambda: None
+    client._vm = SimpleNamespace(api=api, token=None, get_vehicle=lambda _: SimpleNamespace(id="x"))
+    assert client.refresh_position("y") is None
+    assert client.refresh_position("x") == {"lat": 52, "lon": 1, "updatedAt": "2026-07-01T11:00:00Z"}
+    api._gspa_get.assert_called_once()
+
+
+def test_auto_lock_avoids_repeat_wakes_for_unchanged_reports(tmp_path):
+    p, client, clock = make(tmp_path)
+    p.poll_once()
+    p.save_auto_lock(lock_config(client))
+    client.state["security"]["locked"] = False
+    client.state["location"]["updatedAt"] = None
+    client.force_refresh = client.read_status
+    p.poll_once()
+    p.run_command(p._q.get_nowait())
+    assert p.commands(1)[0]["status"] == "skipped"
+    clock.sleep(1800)
+    p.poll_once()
+    assert p._q.empty()
+    client.force_refresh = lambda: pytest.fail("Fresh reports need no extra wake")
+    fresh(client, clock)
+    p.poll_once()
+    p.run_command(p._q.get_nowait())
+    assert p.commands(1)[0]["status"] == "confirmed"
 
 
 def test_poll_interval_follows_setting(tmp_path):
@@ -473,11 +649,20 @@ def test_api_auth_and_flow(tmp_path):
     assert c.get("/api/history/soc").status_code == 401
     assert c.post("/api/backup", headers={"X-Portal-Backup": "1"}).status_code == 401
     assert c.get("/api/history/location").status_code == 401
+    assert c.get("/api/auto-lock").status_code == 401
+    assert c.get("/api/auto-lock/suggestions").status_code == 401
+    assert c.put("/api/auto-lock", json={}).status_code == 401
     assert c.post("/api/login", json={"passcode": "nope"}).status_code == 401
     assert c.post("/api/login", json={"passcode": TEST_PASSWORD}).status_code == 204
     assert c.get("/api/session").json() == {"authenticated": True, "passcodeRequired": True}
     st = c.get("/api/status").json()
     assert st["battery"]["soc"] == 93 and st["service"]["loginOk"] is True
+    data = lock_config(app.state.portal.client).model_dump()
+    assert c.get("/api/auto-lock").json()["rules"] == []
+    assert c.put("/api/auto-lock", json={**data, "places": []}).status_code == 422
+    assert c.put("/api/auto-lock", json=data).json()["revision"] == 1
+    assert c.put("/api/auto-lock", json=data).status_code == 400
+    assert c.get("/api/auto-lock").json()["rules"] == data["rules"]
     r = c.post("/api/commands", json={"action": "set_charge_limits", "params": {"ac": 85, "dc": 80}})
     assert r.status_code == 400 and "error" in r.json()
     r = c.post("/api/commands", json={"action": "lock"})

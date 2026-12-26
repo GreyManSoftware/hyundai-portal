@@ -9,6 +9,7 @@ A self-hosted dashboard for one Hyundai and one household. Run it in Docker, ope
 - Battery percentage, range, charging time, 12 V history, vehicle health, charge limits and AC charging speed (100%, 90% or 60%).
 - Trips, estimated journey efficiency, cost per journey and estimated cost to charge. Set your electricity price in pence per kWh under **Settings**.
 - Location samples on each status read, trip summaries, battery graphs with charging periods and holiday mode.
+- Optional automatic door locking at saved places during scheduled windows.
 - Locking, climate profiles, charging, battery conditioning and other controls where supported. Surround View includes capture, latest image retrieval and a pannable viewer.
 - Search for the UK 2025 IONIQ 5 N owner's manual. Check the model and year before using it. The car illustration is generic.
 
@@ -64,6 +65,16 @@ Read the risks below before connecting. In your local `.env` file, set the follo
 | `PORTAL_SOFT_LIMIT` | Estimated daily API call budget. Defaults to 150. |
 
 The dashboard checks cached status every six hours when parked and hourly while charging. Change both under **Settings**. Holiday mode pauses background polling. A manual refresh or control may wake the car. The portal cannot complete an interactive Hyundai one-time code prompt.
+
+### Automatic door locking
+
+Open **Schedules → Add place**. Pick a frequent place from the last 90 days or choose **Draw circle** and tap the centre and edge on the map. You can also save a point from **Location**. Check the position and radius before saving.
+
+Choose **Add schedule**, select the place, set the start and end times, and choose weekdays or one date. An overnight window uses the day it starts. The displayed time zone comes from the server. Enable the schedule only when you want it to operate.
+
+During a window the portal checks Hyundai's stored status every 30 minutes or sooner if your normal interval is shorter. Once it sees the car locked at the place, normal polling resumes. A later unlocked report can trigger another check. Holiday mode pauses automation. The portal must be running, and it may wake the car for fresh status and GPS. See **Log** for results.
+
+The portal cannot detect people or keys left inside. Missing vehicle signals, old GPS data, connectivity problems or API limits can prevent locking. Always verify the doors yourself when needed.
 
 One instance serves one car. Keep a single application process per volume. Demo and live history use separate directories. Changing the username or configured VIN selects another directory. A change in the vehicle ID within the same directory blocks access to the new vehicle. Use a new volume for a different car.
 

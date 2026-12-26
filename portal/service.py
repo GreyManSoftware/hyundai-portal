@@ -12,6 +12,7 @@ import uuid
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
+from . import autolock
 from .config import Settings
 from .energy import GAP_SECONDS, estimate_trips, recent_efficiency
 from .hyundai import LoginBlocked
@@ -181,6 +182,8 @@ class Portal:
             store.add_location(self._fetched_at, self._status.get("location"))
         self._next_poll: float = 0.0
         self._last_refresh: float = 0.0
+        self._lock_window = None
+        self._next_lock_check = 0.0
         self._last_odometer: Any = None
         self._error: str | None = None
         self._q: queue.Queue[str] = queue.Queue()
@@ -193,6 +196,134 @@ class Portal:
         threading.Thread(target=self._poll_loop, name="poll", daemon=True).start()
         threading.Thread(target=self._worker_loop, name="commands", daemon=True).start()
 
+    # ------------------------------------------------------------------ automatic locking
+    def suggested_places(self) -> list[dict]:
+        end = self.clock()
+        samples = self.store.locations_between(end - 90 * 86400, end)
+        return autolock.common_places(samples, autolock.Schedule.model_validate(self.auto_lock()).places)
+
+    def auto_lock(self) -> dict:
+        saved = self.store.cache_get("auto_lock", None) or {}
+        return saved.get("schedule") or {"revision": 0, "places": [], "rules": []}
+
+    def save_auto_lock(self, schedule: autolock.Schedule) -> dict:
+        with self._lock:
+            saved = self.store.cache_get("auto_lock", None) or {}
+            if schedule.revision != saved.get("schedule", {}).get("revision", 0):
+                raise BadRequest("Schedules changed elsewhere. Reload this page before editing.")
+            vehicle = _get(self._status or {}, "vehicle", "id")
+            if any(rule.enabled for rule in schedule.rules):
+                if not vehicle or saved.get("vehicle") not in (None, vehicle):
+                    raise BadRequest("Check the linked car and disable existing schedules first.")
+            data = {**schedule.model_dump(), "revision": schedule.revision + 1}
+            self.store.cache_put("auto_lock", {"schedule": data, "vehicle": vehicle})
+            self._wake.set()
+            return data
+
+    def _lock_window_at(self, now: float) -> tuple[tuple, list[autolock.Place]]:
+        schedule = autolock.Schedule.model_validate(self.auto_lock())
+        local = dt.datetime.fromtimestamp(now, self.tz)
+        active = {r.id: r for r in schedule.rules if r.active(local)}
+        window = tuple((r.id, r.start_day(local)) for r in active.values())
+        ids = {r.place for r in active.values()}
+        return (schedule.revision, window), [p for p in schedule.places if p.id in ids]
+
+    def _lock_poll_at(self, now: float) -> float:
+        window, places = self._lock_window_at(now)
+        if not places:
+            return float("inf")
+        return self._next_lock_check if self._lock_window == window else now
+
+    def _observe_doors(self, snap: dict, now: float) -> None:
+        # Called under _lock for new reports only, never replay the saved snapshot.
+        window, places = self._lock_window_at(now)
+        if not places or self.settings()["holiday"]["active"]:
+            return
+        self._lock_window = window
+        self._next_lock_check = now + 30 * 60
+        vehicle = self.store.cache_get("auto_lock", None)["vehicle"]
+        if not vehicle or _get(snap, "vehicle", "id") != vehicle:
+            return
+        matches = [p.id for p in places if autolock.inside(snap.get("location") or {}, p)]
+        if not matches:
+            return
+        locked = _get(snap, "security", "locked")
+        if locked is True:
+            self._next_lock_check = float("inf")
+            return
+        if locked is not False or self.store.active_commands(("lock", "unlock", "auto_lock")):
+            return
+        occurrence = str(window)
+        if snap.get("carUpdatedAt") and [occurrence, snap["carUpdatedAt"]] == self.store.cache_get("auto_lock_attempt", None):
+            return  # Never wake or send again for the same unlocked vehicle report.
+        cid = "auto_" + uuid.uuid4().hex[:12]
+        self.store.save_command({"id": cid, "action": "auto_lock",
+                                 "params": {"revision": window[0], "slot": now, "places": matches},
+                                 "status": "queued", "createdAt": _iso(now)})
+        self._q.put(cid)
+
+    def _auto_lock_blocked(self, params: dict) -> str | None:
+        if self.settings()["holiday"]["active"]:
+            return "Holiday mode is active."
+        if not 0 <= self.clock() - params["slot"] < 120:
+            return "Scheduled check expired."
+        if self.auto_lock()["revision"] != params["revision"]:
+            return "Schedule changed."
+        if self.store.active_commands(("lock", "unlock")):
+            return "Manual door command in progress."
+        if self.store.calls(self._today()) + self.client.calls >= self.s.soft_limit_per_day:
+            return "Daily Hyundai call budget reached."
+        return None
+
+    def _check_auto_lock(self, params: dict, vehicle: str) -> str | None:
+        if reason := self._auto_lock_blocked(params):
+            return reason
+        window, active = self._lock_window_at(self.clock())
+        places = [p for p in active if p.id in params["places"]]
+        snap = self._status or {}
+        if reason := autolock.skip_reason(snap, vehicle, places, self.clock(), fresh=False):
+            return reason
+        if not snap.get("carUpdatedAt"):
+            return "Missing vehicle report time."
+        if not autolock.fresh_report(snap, self.clock()):
+            with self._lock:
+                if reason := self._auto_lock_blocked(params):
+                    return reason
+                if self._last_refresh and self.clock() - self._last_refresh < self.s.refresh_cooldown_s:
+                    return "Wake cooldown active."
+                self._last_refresh = self.clock()
+            self.store.cache_put("auto_lock_attempt", [str(window), snap["carUpdatedAt"]])
+            if not autolock.recent(snap.get("carUpdatedAt"), self.clock()):
+                snap = self.client.force_refresh()
+                self._set_status(snap)
+            if reason := self._auto_lock_blocked(params):
+                return reason
+            if reason := autolock.skip_reason(snap, vehicle, places, self.clock(), fresh=False):
+                return reason
+            if not autolock.recent(snap.get("carUpdatedAt"), self.clock()):
+                return "No recent vehicle report."
+            if not autolock.recent((snap.get("location") or {}).get("updatedAt"), self.clock()):
+                if not any(p in self._lock_window_at(self.clock())[1] for p in places):
+                    return "Lock window ended."
+                try:
+                    fix = self.client.refresh_position(vehicle)
+                except Exception:
+                    return "Could not verify the GPS position."
+                if not fix or not autolock.recent(fix.get("updatedAt"), self.clock()):
+                    return "No recent GPS report."
+                snap = {**snap, "location": fix}
+                self._set_status(snap)
+        if snap.get("carUpdatedAt"):
+            self.store.cache_put("auto_lock_attempt", [str(window), snap["carUpdatedAt"]])
+        if reason := self._auto_lock_blocked(params):
+            return reason
+        _, active = self._lock_window_at(self.clock())
+        places = [p for p in active if p in places]
+        if not places:
+            return "Lock window ended."
+        return autolock.skip_reason(snap, vehicle, places, self.clock(), fresh=True)
+
+    # ------------------------------------------------------------------ threads
     def _poll_loop(self) -> None:
         while True:
             self._wake.clear()
@@ -202,7 +333,7 @@ class Portal:
                 if holiday["active"] and not holiday["manual"]:
                     _, end = _holiday_window(holiday)
                     self._next_poll = min(self._next_poll, end)
-                due = not holiday["active"] and now >= self._next_poll
+                due = not holiday["active"] and now >= min(self._next_poll, self._lock_poll_at(now))
             if due:
                 self.poll_once()
             self._wake.wait(timeout=30)
@@ -241,6 +372,7 @@ class Portal:
             self._fetched_at = fetched_at
             self._next_poll = fetched_at + self._poll_interval_s()
             self._error = None
+            self._observe_doors(snap, fetched_at)
 
     def poll_once(self) -> None:
         with self._lock:
@@ -248,7 +380,10 @@ class Portal:
             if settings["holiday"]["active"]:
                 return
             # Retain the last observed mode when the current read fails.
-            self._next_poll = self.clock() + self._poll_interval_s(settings)
+            now = self.clock()
+            self._next_poll = now + self._poll_interval_s(settings)
+            self._lock_window, _ = self._lock_window_at(now)
+            self._next_lock_check = now + 30 * 60
         if self.store.calls(self._today()) >= self.s.soft_limit_per_day:
             self._error = "Daily Hyundai call budget reached; polling paused until midnight."
             return
@@ -284,7 +419,7 @@ class Portal:
                 raise RuntimeError(self._error or "No data from Hyundai yet.")
             out = dict(self._status or {})
             fetched = self._fetched_at
-            next_poll = self._next_poll
+            next_poll = min(self._next_poll, self._lock_poll_at(self.clock()))
         out["fetchedAt"] = _iso(fetched) if fetched else None
         next_poll_at = _iso(next_poll) if next_poll else None
         if holiday["active"]:
@@ -331,6 +466,12 @@ class Portal:
         action, params = cmd["action"], cmd["params"]
         self._update(cmd, "sending")
         try:
+            if action == "auto_lock":
+                vehicle = self.store.cache_get("auto_lock", None)["vehicle"]
+                if reason := self._check_auto_lock(params, vehicle):
+                    self._update(cmd, "skipped", reason, done=True)
+                    return
+                action, params = "lock", {"vehicle": vehicle}
             if action == "refresh":
                 self._set_status(self.client.force_refresh())
                 self._update(cmd, "confirmed", "Fresh data from the car", done=True)
@@ -376,6 +517,11 @@ class Portal:
         deadline = self.clock() + self.s.confirm_timeout_s
         while True:
             self.sleep(self.s.confirm_interval_s)
+            if cmd["action"] == "auto_lock" and (
+                self.settings()["holiday"]["active"] or self.store.calls(self._today()) >= self.s.soft_limit_per_day
+            ):
+                self._update(cmd, "unconfirmed", "Lock sent. Confirmation checks paused.", done=True)
+                return
             try:
                 snap = self.client.read_status()
                 self._set_status(snap)
@@ -387,6 +533,9 @@ class Portal:
             finally:
                 self._account()
             if self.clock() >= deadline:
+                if cmd["action"] == "auto_lock":
+                    self._update(cmd, "unconfirmed", "Lock sent. No confirmation from the car.", done=True)
+                    return
                 # The stored status hasn't caught up: ask the car directly once (a user
                 # command already woke it, so this costs little) before giving up.
                 try:
@@ -505,7 +654,7 @@ class Portal:
                 points.append(point)
             previous = reading
         wakes = [{"t": c["createdAt"], "action": c["action"]} for c in self.store.commands_since(_iso(since))
-                 if c["status"] not in ("failed",)]
+                if c["status"] not in ("failed", "skipped")]
         return {"days": days, "from": _iso(since), "to": _iso(now),
                 "points": points, "commands": wakes, "warnBelow": 70}
 

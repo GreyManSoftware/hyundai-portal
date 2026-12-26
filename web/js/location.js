@@ -2,6 +2,7 @@ import { api } from './api.js';
 import { onStatus } from './store.js';
 import { h, icon, aliveFn, fmtDateTime, num } from './util.js';
 import { card, carMap } from './widgets.js';
+import { saveLocationLink } from './auto-lock.js';
 
 const coords = p => `${num(p.lat, 5)}, ${num(p.lon, 5)}`;
 
@@ -49,7 +50,7 @@ export function locationPage(root) {
     const link = h('a', { target: '_blank', rel: 'noopener noreferrer',
       href: `https://www.openstreetmap.org/?mlat=${p.lat}&mlon=${p.lon}#map=17/${p.lat}/${p.lon}` },
       'Open in OpenStreetMap');
-    info.replaceChildren(icon('location'), h('span', { class: 'coords' }, coords(p)), link,
+    info.replaceChildren(icon('location'), h('span', { class: 'coords' }, coords(p)), link, saveLocationLink(p),
       h('span', { class: 'gps-times' }, `Sampled ${fmtDateTime(p.t)} · GPS ${fmtDateTime(p.updatedAt)}`));
   }
   function showAll(fit = true) {

@@ -181,6 +181,8 @@ class HyundaiClient:
             vm, vid = self._vm, self._vid
             self.calls += CALLS["command"]
             if action == "lock":
+                if "vehicle" in params and self.vehicle.id != params["vehicle"]:
+                    raise ValueError("Vehicle changed before locking.")
                 return vm.lock(vid)
             if action == "unlock":
                 return vm.unlock(vid)
@@ -226,6 +228,25 @@ class HyundaiClient:
             if action == "hazard_horn":
                 return vm.start_hazard_lights_and_horn(vid)
             raise ValueError(f"Unknown action {action}")
+
+    def refresh_position(self, vehicle_id: str) -> dict | None:
+        """Request live GPS, then use the UTC stored fix (live time uses the car clock)."""
+        from hyundai_kia_connect_api.GspaApiEU import GspaApiEU, _parse_gspa_svm_timestamp
+
+        with self._lock:
+            self._ensure()
+            vm, vehicle = self._vm, self.vehicle
+            if vehicle.id != vehicle_id or not isinstance(vm.api, GspaApiEU):
+                return None
+            self.calls += 1
+            data = vm.api._gspa_get(vm.token, vehicle, "location/vehicles/{carId}/update-status")
+            if not data:
+                return None
+            self.calls += 1
+            fix = vm.api._get_location_stored_status(vm.token, vehicle) or {}
+            coord = fix.get("coord") or {}
+            return {"lat": coord.get("lat"), "lon": coord.get("lon"),
+                    "updatedAt": _iso(_parse_gspa_svm_timestamp(fix.get("time")))}
 
     def surround_view(self, *, capture: bool):
         from hyundai_kia_connect_api.exceptions import APIError
@@ -394,6 +415,9 @@ def snapshot(v: Any) -> dict[str, Any]:
         },
         "security": {
             "locked": g("is_locked"),
+            "drivingReady": _flag(g("engine_is_running")),
+            "doorsOpen": [_flag(g(f"{side}_door_is_open")) for side in
+                          ("front_left", "front_right", "back_left", "back_right")],
             "hoodOpen": _b(g("hood_is_open")),
             "trunkOpen": _b(g("trunk_is_open")),
             "windowsOpen": {
@@ -432,3 +456,7 @@ def snapshot(v: Any) -> dict[str, Any]:
 
 def _b(value: Any) -> bool | None:
     return None if value is None else bool(value)
+
+
+def _flag(value: Any) -> bool | None:
+    return bool(value) if type(value) in (int, bool) and value in (0, 1) else None
