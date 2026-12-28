@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .appearance import capture_appearance
 from .config import Settings
 from .surround import SurroundError, request_eu_capture
 
@@ -83,6 +84,7 @@ class HyundaiClient:
                 region=self.s.region, brand=self.s.brand, username=self.s.username,
                 password=self.s.password, pin=self.s.pin, token=token, language="en",
             )
+            capture_appearance(self._vm.api)
 
         vm = self._vm
         try:
@@ -394,7 +396,8 @@ def snapshot(v: Any) -> dict[str, Any]:
     lat, lon = g("location_latitude"), g("location_longitude")
     remaining = g("ev_estimated_current_charge_duration")
     return {
-        "vehicle": {"id": g("id"), "name": g("name"), "model": g("model"), "year": g("year")},
+        "vehicle": {"id": g("id"), "name": g("name"), "model": g("model"), "year": g("year"),
+                    "appearance": g("portal_appearance") or {}},
         "carUpdatedAt": _iso(g("last_updated_at")),
         "battery": {
             "soc": g("ev_battery_percentage"),

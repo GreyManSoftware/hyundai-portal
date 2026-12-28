@@ -222,6 +222,10 @@ def create_app(settings: Settings | None = None, client: Any = None) -> FastAPI:
     def soc_history(days: int = 7) -> dict[str, Any]:
         return portal.soc_history(days)
 
+    @app.put("/api/settings/paint")
+    def save_paint(body: dict = Body(...)) -> dict:
+        return portal.save_paint(body)
+
     @app.get("/api/settings")
     def settings_get() -> dict[str, Any]:
         return portal.settings()

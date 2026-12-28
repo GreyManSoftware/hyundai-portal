@@ -58,6 +58,12 @@ const fix = (s) => s.replace(/\b(am|pm)\b/i, (m) => m.toLowerCase()).replace(/^0
 export function fmtTime(iso) {
   return valid(iso) ? fix(dtf('t', { hour: units.clock === '12h' ? 'numeric' : '2-digit', minute: '2-digit' }).format(new Date(iso))) : DASH;
 }
+// A clock time alone would make yesterday's report look current.
+export function fmtReportTime(iso) {
+  if (!valid(iso)) return DASH;
+  const day = dtf('day', { year: 'numeric', month: 'numeric', day: 'numeric' });
+  return day.format(new Date(iso)) === day.format(new Date()) ? fmtTime(iso) : fmtDateTime(iso);
+}
 export function fmtDateTime(iso) {
   return valid(iso) ? fix(dtf('dt', { day: 'numeric', month: 'short', hour: units.clock === '12h' ? 'numeric' : '2-digit', minute: '2-digit' }).format(new Date(iso))) : DASH;
 }

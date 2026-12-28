@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from portal.autolock import Rule, Schedule
+from portal.appearance import capture_appearance, display_vehicle, vehicle_details
 from portal.config import Settings
 from portal.energy import estimate_trips
 from portal.fake import FakeClient
@@ -73,6 +74,87 @@ def test_snapshot_uses_the_conditioning_operating_flag(operating_flag, expected)
         battery["BatteryConditioning"] = operating_flag
     vehicle = SimpleNamespace(data={"Green": {"BatteryManagement": battery}})
     assert snapshot(vehicle)["charging"]["batteryConditioningActive"] is expected
+
+
+ASSET_BASE = "https://vehicle-assets.hyundai.com/vehicle_basic/EU/BLU/"
+
+
+def test_vehicle_list_keeps_factory_assets_separate_by_id():
+    from hyundai_kia_connect_api.HyundaiCciApiEU import HyundaiCciApiEU
+    api = HyundaiCciApiEU(region=9, brand=2, language="en")
+    capture_appearance(api)
+    # Different trims with the same nickname. Only the factory fields determine the photo.
+    entries = [
+        {"ccspCarId": "a", "vehicleNameView": "My car", "vehicleModelName": "IONIQ 5N",
+         "vehicleImageUrl": ASSET_BASE + "9I/EV/2024/F_SFB_A.png",
+         "ccspVehicle": {"detailInfo": {"saleCarmdlEnNm": "IONIQ 5 N", "outColor": "sfb", "inColor": "NNB"}}},
+        {"vehicleNameView": "My car", "vehicleModelName": "IONIQ 5", "trimName": "N Line",
+         "vehicleOuterImageUrl": ASSET_BASE + "XX/EV/2025/F_SAW_B.png",
+         "ccspVehicle": {"carId": "b", "detailInfo": {"inColor": "SFB"}}},
+    ]
+    cars = api._parse_vehicles_from_cci({"contents": entries})
+    a, b = [snapshot(v)["vehicle"] for v in cars]
+    assert a["appearance"] == {"factoryModel": "IONIQ 5 N", "paintCode": "SFB",
+                               "imageUrl": entries[0]["vehicleImageUrl"], "trim": None}
+    assert b["appearance"]["trim"] == "N Line" and b["appearance"]["paintCode"] is None
+    assert display_vehicle(b, None)["appearance"]["imageUrl"] == entries[1]["vehicleOuterImageUrl"]
+    assert display_vehicle(a, "XGE")["appearance"]["imageUrl"].endswith("/9I/EV/2024/F_XGE_A.png")
+    assert display_vehicle(a, None)["appearance"]["imageUrl"].endswith("/F_SFB_A.png")
+    assert display_vehicle({"model": "unknown"}, None)["appearance"]["imageUrl"] is None
+
+
+@pytest.mark.parametrize("model, trim, expected", [
+    ("Hyundai IONIQ 3", "Advance", "Hyundai_IONIQ_3_Trim_ENTRY_X5B"),
+    ("IONIQ 3 EV", "Premium", "Hyundai_IONIQ_3_Trim_MID_5UC"),
+    ("IONIQ-3", "Ultimate", "Hyundai_IONIQ_3_Trim_TOP_5RG"),
+    ("ioniq3", "N-Line Evo", "Hyundai_IONIQ_3_Trim_TOP_N_Line_RDD"),
+    ("IONIQ 5 N", None, "NE_N_Clear_Cut"),
+    ("IONIQ 5", "N Line", "HME_NE_PE_NLine_360_EXT_PE2-Ecotronic+Gray+Pearl_001"),
+    ("TUCSON PHEV", None, "TUCSON_PHEV_Clear_Cut"),
+    ("KONA", None, "SX2+EV+clear+cut"),
+    ("Future Model", "New Edition", None),
+])
+def test_model_illustration_is_optional_and_independent_of_factory_photo(model, trim, expected):
+    image = ASSET_BASE + "XY/EV/2027/front.webp"
+    outer = ASSET_BASE + "XY/EV/2027/F_SAW_A.png"
+    entry = {"modelName": model, "nickname": "IONIQ 5 N", "vehicleImageUrl": image,
+             "ccspVehicle": {"carType": "EV", "vehicleOuterImageUrl": outer, "gradeName": trim}}
+    car = {"appearance": vehicle_details(entry)}
+    result = display_vehicle(car, None)["appearance"]
+    assert result["imageUrl"] == image
+    assert result["alternateUrls"] == [outer]
+    assert display_vehicle(car, "SFB")["appearance"]["imageUrl"] == outer.replace("SAW", "SFB")
+    if expected:
+        assert result["illustrationUrl"] == (
+            f"https://dmassets.hyundai.com/is/image/hyundaiautoever/{expected}?wid=640&fmt=png-alpha")
+    else:
+        assert result["illustrationUrl"] is None
+
+
+@pytest.mark.parametrize("fuel, year, model, paint, expected", [
+    ("EV", "24", "9I", "sfb", "9I/EV/2024/F_SFB_A.png"),
+    ("PHEV", 2025, "ZZ", "ABC", "ZZ/PHEV/2025/F_ABC_A.png"),
+    ("HEV", 2026, "XY", "ZZ", "XY/HEV/2026/F_ZZ_A.png"),
+    ("ICE", "22", "AA", "R10", "AA/ICE/2022/F_R10_A.png"),
+    ("EV", None, "9I", "SFB", None),
+    ("EV", 2024, "9I", None, None),
+    ("EV", 2024, "../", "SFB", None),
+    ("EV", 2024, "KMH00000000000000", "SFB", None),
+    ("EV/../", 2024, "9I", "SFB", None),
+])
+def test_missing_account_image_uses_only_complete_factory_codes(fuel, year, model, paint, expected):
+    info = {"saleCarmdlCd": model, "outColor": paint}
+    data = vehicle_details({"prodYear": year, "ccspVehicle": {"detailInfo": info, "carType": fuel}})
+    assert data["imageUrl"] == (ASSET_BASE + expected if expected else None)
+
+
+@pytest.mark.parametrize("url", [None, "https://example.org/car.png", "javascript:alert(1)",
+                                 ASSET_BASE + "XX/EV/2027/KMH00000000000000.jpg",
+                                 ASSET_BASE + "../EV/2024/F_SFB_A.png",
+                                 ASSET_BASE + "9I/EV/2024/F_SFB_A.png?signature=hidden",
+                                 ASSET_BASE + "account-identifier/EV/2024/F_SFB_A.png"])
+def test_display_ignores_untrusted_and_private_images(url):
+    assert vehicle_details({"vehicleImageUrl": url})["imageUrl"] is None
 
 
 def make(tmp_path, **kw):
@@ -650,6 +732,7 @@ def test_api_auth_and_flow(tmp_path):
     assert c.post("/api/backup", headers={"X-Portal-Backup": "1"}).status_code == 401
     assert c.get("/api/history/location").status_code == 401
     assert c.get("/api/auto-lock").status_code == 401
+    assert c.put("/api/settings/paint", json={}).status_code == 401
     assert c.get("/api/auto-lock/suggestions").status_code == 401
     assert c.put("/api/auto-lock", json={}).status_code == 401
     assert c.post("/api/login", json={"passcode": "nope"}).status_code == 401
@@ -657,6 +740,14 @@ def test_api_auth_and_flow(tmp_path):
     assert c.get("/api/session").json() == {"authenticated": True, "passcodeRequired": True}
     st = c.get("/api/status").json()
     assert st["battery"]["soc"] == 93 and st["service"]["loginOk"] is True
+    url = "/api/settings/paint"
+    car = st["vehicle"]
+    paint = {"vehicleId": car["id"], "paintCode": "XGE"}
+    assert c.put(url, json={**paint, "vehicleId": "another"}).status_code == 400
+    assert c.put(url, json={**paint, "paintCode": "../"}).status_code == 400
+    assert c.put(url, json=paint).status_code == 200
+    assert c.get("/api/status").json()["vehicle"]["appearance"]["imageUrl"].endswith("/F_XGE_A.png")
+    assert c.put(url, json={**paint, "paintCode": None}).json() == car
     data = lock_config(app.state.portal.client).model_dump()
     assert c.get("/api/auto-lock").json()["rules"] == []
     assert c.put("/api/auto-lock", json={**data, "places": []}).status_code == 422

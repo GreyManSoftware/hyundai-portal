@@ -51,6 +51,10 @@ EFFECTS = {
 class FakeClient:
     def __init__(self, settings: Any = None):
         self.state = copy.deepcopy(BASE)
+        self.state["vehicle"]["appearance"] = {
+            "factoryModel": "IONIQ 5 N", "paintCode": "A2B",
+            "imageUrl": "https://vehicle-assets.hyundai.com/vehicle_basic/EU/BLU/9I/EV/2024/F_A2B_A.png",
+        }
         self.state["carUpdatedAt"] = _now()
         self.state["location"]["updatedAt"] = _now()
         self.login_ok = True

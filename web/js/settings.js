@@ -1,9 +1,10 @@
 // Settings page: display units, saved on the service (shared by every browser).
 import { aliveFn, h, toast } from './util.js';
 import { api } from './api.js';
-import { units, setUnits, setChoices } from './units.js';
+import { setUnits, setChoices } from './units.js';
 import { card } from './widgets.js';
 import { holidayCard } from './holiday.js';
+import { appearanceCard } from './appearance.js';
 import { refreshStatus } from './store.js';
 import { setElectricity, currentRate, cost } from './electricity.js';
 
@@ -12,23 +13,16 @@ const OPTIONS = {
   temperature: { label: 'Temperature', names: { C: '°C', F: '°F' } },
   efficiency: {
     label: 'Efficiency',
-    names: { distPerKwh: () => `${units.distance}/kWh`, kwhPer100: () => `kWh/100 ${units.distance}` },
+    names: { distPerKwh: draft => `${draft.distance}/kWh`, kwhPer100: draft => `kWh/100 ${draft.distance}` },
   },
   clock: { label: 'Clock', names: { '24h': '24-hour', '12h': '12-hour' } },
 };
 
 /** Load saved units before the first render; falls back to defaults if the service is unreachable. */
-const poll = { pollMinutes: 360, chargingPollMinutes: 60 };
-let POLL = [15, 30, 60, 120, 240, 360];
-let pollBounds = { min: 15, max: 1440 };
 export async function loadSettings() {
   try {
     const s = await api('/settings');
     setElectricity(s);
-    poll.pollMinutes = s.pollMinutes || poll.pollMinutes;
-    poll.chargingPollMinutes = s.chargingPollMinutes || poll.chargingPollMinutes;
-    POLL = (s.choices && s.choices.pollMinutes) || POLL;
-    pollBounds = s.pollIntervalBounds || pollBounds;
     setUnits(s.units);
     setChoices(s.choices);
   } catch { /* keep defaults */ }
@@ -97,135 +91,164 @@ function backupCard() {
   return c.el;
 }
 
-export function settingsPage(root) {
-  const c = card('Display units', { sub: 'Saved on the service, so every device shows the same units.' });
-  const rows = h('div', { class: 'settings-rows' });
-  const paint = () => rows.replaceChildren(...Object.entries(OPTIONS).map(([key, o]) => {
-    const seg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': o.label });
-    for (const [value, name] of Object.entries(o.names)) {
-      seg.append(h('button', {
-        type: 'button', role: 'radio', 'aria-checked': String(units[key] === value),
-        onclick: () => save(key, value),
-      }, typeof name === 'function' ? name() : name));
-    }
-    return h('div', { class: 'field' }, h('span', { class: 'field-label' }, o.label), seg);
-  }));
+// Keep a local draft for each card. Only changed keys go to the server.
+function editor(title, sub, buttonText, initial, buildFields, submit) {
+  const c = card(title, { sub });
+  const fields = h('fieldset', { class: 'settings-editor', 'aria-label': title });
+  const message = h('span', { class: 'small muted', role: 'status' });
+  const save = h('button', { type: 'submit', class: 'btn primary small', disabled: true }, buttonText);
+  const form = h('form', { onsubmit: commit }, fields, h('div', { class: 'settings-actions' }, save, message));
+  let baseline = initial;
+  const draft = { ...initial };
+  const changes = () => Object.fromEntries(Object.entries(draft).filter(([key, value]) => value !== baseline[key]));
 
-  async function save(key, value) {
-    if (units[key] === value) return;
-    const before = { ...units };
-    setUnits({ [key]: value });
-    paint();
+  function state(text, cls) {
+    message.className = 'small ' + cls;
+    message.textContent = text;
+  }
+  function changed() {
+    const dirty = Object.keys(changes()).length > 0;
+    save.disabled = !dirty;
+    state(dirty ? 'Unsaved changes' : '', 'pending');
+  }
+  function render() {
+    fields.replaceChildren(...buildFields(draft, changed));
+  }
+  async function commit(event) {
+    event.preventDefault();
+    if (save.disabled) return;
+    fields.disabled = save.disabled = true;
+    state('Saving…', 'muted');
     try {
-      const s = await api('/settings', { method: 'PUT', body: { units: { [key]: value } } });
-      setUnits(s.units);
-      toast('Units saved', 'ok', 2500);
-      window.dispatchEvent(new Event('unitschange'));
-    } catch (e) {
-      setUnits(before);
-      paint();
-      toast(`Couldn't save: ${e.message}`, 'error');
+      baseline = await submit(changes());
+      Object.assign(draft, baseline);
+      render();
+      state('Saved', 'saved');
+    } catch (error) {
+      state('Not saved. ' + error.message, 'failed');
+      save.disabled = false;
+    } finally {
+      fields.disabled = false;
     }
   }
-
-  paint();
-  c.body.append(rows);
+  render();
+  c.body.append(form);
   c.ready();
+  return c.el;
+}
 
-  const pc = card('Background checks', { sub: "Uses the charging state from Hyundai’s last report." });
-  const alive = aliveFn();
-  const label = (total) => {
-    const hours = Math.floor(total / 60), minutes = total % 60;
-    return [hours && `${hours} h`, minutes && `${minutes} min`].filter(Boolean).join(' ');
-  };
-  const modes = [['chargingPollMinutes', 'While charging'], ['pollMinutes', 'While not charging']];
-  let saving = false;
-  const fields = modes.map(([key, title]) => pollField(key, title));
-  const paintPoll = () => fields.forEach((field) => field.paint());
-
-  function pollField(key, title) {
-    const formId = `${key}-custom`;
-    const hintId = `${formId}-range`;
-    const range = `Choose ${label(pollBounds.min)} to ${label(pollBounds.max)}.`;
-    const hours = h('input', { type: 'number', min: 0, max: Math.floor(pollBounds.max / 60),
-      step: 1, inputmode: 'numeric', 'aria-describedby': hintId });
-    const minutes = h('input', { type: 'number', min: 0, max: 59, step: 1,
-      inputmode: 'numeric', 'aria-describedby': hintId });
-    const save = h('button', { type: 'submit', class: 'btn primary' }, 'Save interval');
-    const form = h('form', {
-      id: formId, class: 'poll-custom', 'aria-label': `Custom interval ${title.toLowerCase()}`,
-      oninput: () => minutes.setCustomValidity(''),
-      onsubmit: (e) => {
-        e.preventDefault();
-        const total = Number(hours.value) * 60 + Number(minutes.value);
-        if (total < pollBounds.min || total > pollBounds.max) {
-          minutes.setCustomValidity(range);
-          minutes.reportValidity();
-          return;
-        }
-        savePoll(key, total);
-      },
-    },
-      h('div', { class: 'poll-custom-fields' },
-        h('label', null, 'Hours', hours), h('label', null, 'Minutes', minutes), save),
-      h('p', { id: hintId, class: 'small muted' }, range));
-    const custom = h('button', { type: 'button', class: 'poll-custom-toggle', 'aria-controls': formId,
-      onclick: () => {
-        open(form.hidden);
-        if (!form.hidden) hours.focus();
-      },
-    });
-    const presets = POLL.map((m) => h('button', { type: 'button', onclick: async () => {
-      if (await savePoll(key, m)) open(false);
-    } }, label(m)));
-    const el = h('div', { class: 'field' }, h('span', { class: 'field-label' }, title),
-      h('div', { class: 'seg poll-intervals', role: 'group', 'aria-label': title }, presets, custom), form);
-
-    function open(show) {
-      form.hidden = !show;
-      custom.setAttribute('aria-expanded', String(show));
-      if (show) {
-        hours.value = Math.floor(poll[key] / 60);
-        minutes.value = poll[key] % 60;
-        minutes.setCustomValidity('');
+function unitsCard(settings) {
+  return editor('Display units', 'Applies to every device.', 'Save units', settings.units, (draft, changed) => {
+    const options = [];
+    function paint() {
+      for (const { key, value, name, button } of options) {
+        button.setAttribute('aria-checked', String(draft[key] === value));
+        button.textContent = typeof name === 'function' ? name(draft) : name;
       }
     }
-    open(!POLL.includes(poll[key]));
-    return { el, paint() {
+    const rows = Object.entries(OPTIONS).map(([key, option]) => {
+      const seg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': option.label });
+      for (const [value, name] of Object.entries(option.names)) {
+        const button = h('button', { type: 'button', role: 'radio', onclick: () => {
+          draft[key] = value;
+          paint();
+          changed();
+        } });
+        options.push({ key, value, name, button });
+        seg.append(button);
+      }
+      return h('div', { class: 'field' }, h('span', { class: 'field-label' }, option.label), seg);
+    });
+    paint();
+    return rows;
+  }, async patch => {
+    const saved = await api('/settings', { method: 'PUT', body: { units: patch } });
+    setUnits(saved.units);
+    window.dispatchEvent(new Event('unitschange'));
+    return saved.units;
+  });
+}
+
+function pollingCard(settings) {
+  const modes = [['chargingPollMinutes', 'While charging'], ['pollMinutes', 'While not charging']];
+  const pick = s => Object.fromEntries(modes.map(([key]) => [key, s[key]]));
+  const choices = settings.choices.pollMinutes;
+  const { min, max } = settings.pollIntervalBounds;
+  const label = total => {
+    const hours = Math.floor(total / 60), minutes = total % 60;
+    return [hours && hours + ' h', minutes && minutes + ' min'].filter(Boolean).join(' ');
+  };
+
+  function field(key, title, draft, changed) {
+    const id = key + '-custom';
+    const range = 'Choose ' + label(min) + ' to ' + label(max) + '.';
+    const number = limit => h('input', { type: 'number', min: 0, max: limit, step: 1,
+      inputmode: 'numeric', 'aria-describedby': id + '-range' });
+    const hours = number(Math.floor(max / 60)), minutes = number(59);
+    const details = h('div', { id, class: 'poll-custom', oninput: () => {
+      const total = Number(hours.value) * 60 + Number(minutes.value);
+      minutes.setCustomValidity(total < min || total > max ? range : '');
+      draft[key] = total;
+      changed();
+    } }, h('div', { class: 'poll-custom-fields' },
+      h('label', null, 'Hours', hours), h('label', null, 'Minutes', minutes)),
+    h('p', { id: id + '-range', class: 'small muted' }, range));
+    const custom = h('button', { type: 'button', class: 'poll-custom-toggle', 'aria-controls': id,
+      onclick: () => { if (details.hidden) select(true); hours.focus(); } }, 'Custom');
+    const presets = choices.map(m => h('button', { type: 'button', onclick: () => {
+      draft[key] = m;
+      select(false);
+      changed();
+    } }, label(m)));
+
+    function select(isCustom) {
+      details.hidden = hours.disabled = minutes.disabled = !isCustom;
+      custom.setAttribute('aria-expanded', String(isCustom));
+      custom.setAttribute('aria-pressed', String(isCustom));
+      hours.value = Math.floor(draft[key] / 60);
+      minutes.value = draft[key] % 60;
+      minutes.setCustomValidity('');
       presets.forEach((button, i) => {
-        button.disabled = saving;
-        button.setAttribute('aria-pressed', String(poll[key] === POLL[i]));
+        button.setAttribute('aria-pressed', String(!isCustom && draft[key] === choices[i]));
       });
-      const isCustom = !POLL.includes(poll[key]);
-      custom.textContent = isCustom ? `Custom · ${label(poll[key])}` : 'Custom';
-      custom.dataset.selected = String(isCustom);
-      custom.disabled = saving;
-      save.disabled = saving;
-    } };
+    }
+    select(!choices.includes(draft[key]));
+    return h('div', { class: 'field' }, h('span', { class: 'field-label' }, title),
+      h('div', { class: 'seg poll-intervals', role: 'group', 'aria-label': title }, presets, custom), details);
   }
 
-  async function savePoll(key, m) {
-    if (saving) return false;
-    if (m === poll[key]) return true;
-    saving = true;
-    paintPoll();
-    try {
-      poll[key] = (await api('/settings', { method: 'PUT', body: { [key]: m } }))[key];
-      if (alive()) toast(`Check interval saved: ${label(poll[key])}`, 'ok', 2500);
+  return editor('Background checks', 'Checks Hyundai’s stored status. The car may report less often.',
+    'Save intervals', pick(settings), (draft, changed) => modes.map(([key, title]) => field(key, title, draft, changed)),
+    async patch => {
+      const saved = await api('/settings', { method: 'PUT', body: patch });
       refreshStatus();
-      return true;
-    } catch (e) {
-      if (alive()) toast(`Couldn't save: ${e.message}`, 'error');
-      return false;
-    } finally {
-      saving = false;
-      if (alive()) paintPoll();
+      return pick(saved);
+    });
+}
+
+export function settingsPage(root) {
+  const alive = aliveFn();
+  const electricity = electricityCard();
+  const display = h('div', { class: 'card muted' }, 'Loading display units…');
+  const polling = h('div', { class: 'card muted' }, 'Loading background checks…');
+  root.append(h('div', { class: 'grid' }, electricity, display, appearanceCard(), polling, holidayCard(), backupCard()));
+  if (location.hash.endsWith('/electricity')) electricity.querySelector('input').focus({ preventScroll: true });
+
+  // Reload on entry so a stale tab never presents assumed defaults as the saved intervals.
+  async function load() {
+    try {
+      const settings = await api('/settings');
+      if (!alive()) return;
+      display.replaceWith(unitsCard(settings));
+      polling.replaceWith(pollingCard(settings));
+    } catch (error) {
+      if (!alive()) return;
+      for (const panel of [display, polling]) {
+        panel.replaceChildren('Could not load settings. ', h('button', {
+          class: 'btn small', type: 'button', onclick: load,
+        }, 'Retry'));
+      }
     }
   }
-  paintPoll();
-  pc.body.append(...fields.map((field) => field.el));
-  pc.ready();
-  const electricity = electricityCard();
-  root.append(h('div', { class: 'grid' }, electricity, c.el, pc.el, holidayCard(), backupCard()));
-  if (location.hash.endsWith('/electricity')) electricity.querySelector('input').focus({ preventScroll: true });
+  load();
 }

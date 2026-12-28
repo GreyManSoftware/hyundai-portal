@@ -32,6 +32,8 @@ export function refreshStatus() {
         setBanner({ kind: 'holiday', message: 'No saved report yet. Automatic checks are paused.' });
       } else if (s.service && s.service.loginOk === false && !s.service.holiday?.active) {
         setBanner({ kind: 'login', message: s.service.lastError || "The car's Hyundai login is not working." });
+      } else if (s.service?.lastError && !s.service.holiday?.active) {
+        setBanner({ kind: 'unavailable', message: s.service.lastError });
       } else {
         setBanner(null);
       }

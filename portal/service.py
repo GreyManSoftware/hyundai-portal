@@ -13,6 +13,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from . import autolock
+from .appearance import PAINT, display_vehicle
 from .config import Settings
 from .energy import GAP_SECONDS, estimate_trips, recent_efficiency
 from .hyundai import LoginBlocked
@@ -420,6 +421,9 @@ class Portal:
             out = dict(self._status or {})
             fetched = self._fetched_at
             next_poll = min(self._next_poll, self._lock_poll_at(self.clock()))
+        if vehicle := out.get("vehicle"):
+            paint = self.store.cache_get("paint:" + vehicle["id"], None) if vehicle.get("id") else None
+            out["vehicle"] = display_vehicle(vehicle, paint)
         out["fetchedAt"] = _iso(fetched) if fetched else None
         next_poll_at = _iso(next_poll) if next_poll else None
         if holiday["active"]:
@@ -562,6 +566,21 @@ class Portal:
         return self.store.cache_get("surround_view", None)
 
     # ------------------------------------------------------------------ settings
+    def save_paint(self, body: dict) -> dict:
+        with self._lock:
+            vehicle = (self._status or {}).get("vehicle") or {}
+            if not vehicle.get("id") or body.get("vehicleId") != vehicle["id"]:
+                raise BadRequest("The linked car changed. Reload before choosing a colour.")
+            code = body.get("paintCode")
+            if "paintCode" not in body or (code is not None and
+                    (not isinstance(code, str) or not PAINT.fullmatch(code))):
+                raise BadRequest("Enter a Hyundai exterior paint code or reset to automatic.")
+            result = display_vehicle(vehicle, code)
+            if code and not result["appearance"]["imageUrl"]:
+                raise BadRequest("Hyundai has no compatible image for this vehicle.")
+            self.store.cache_put("paint:" + vehicle["id"], code)
+            return result
+
     def settings(self) -> dict[str, Any]:
         saved = self.store.cache_get("settings", None) or {}
         units = {**DEFAULT_UNITS, **{k: v for k, v in (saved.get("units") or {}).items()

@@ -1,6 +1,8 @@
 // Entry point: session/login, hash router, navigation, theme, banner and footer.
 import { api, bus } from './js/api.js';
 import { store, refreshStatus, startPolling, stopPolling, onStatus, onBanner } from './js/store.js';
+import { fmtReportTime } from './js/units.js';
+import { cmdButton } from './js/widgets.js';
 import { resumeActive } from './js/commands.js';
 import { h, icon, clear, fmtTime, num, newScope, endScope } from './js/util.js';
 import { NAV, more } from './js/pages.js';
@@ -92,7 +94,7 @@ function paintFooter(s) {
     h('span', { class: hot ? 'warn' : '' }, `Hyundai calls today ${num(q.usedToday)} / ${num(q.softLimitToday)}`),
     s.service.holiday?.active ? h('a', { href: '#/settings' }, 'Holiday mode · Checks paused')
       : h('span', null, `Next poll ${fmtTime(s.service.nextPollAt)}`),
-    h('span', null, `Fetched ${fmtTime(s.fetchedAt)}`));
+    h('span', null, `Portal checked ${fmtReportTime(s.fetchedAt)}`));
 }
 
 // ---------- session ----------
@@ -111,7 +113,13 @@ async function start() {
   $('app').hidden = false;
   if (!started) {
     started = true;
-    newScope(); onStatus(paintFooter); // global subscription: this scope is never ended
+    newScope(); // Header and footer stay subscribed across page changes.
+    onStatus(paintFooter);
+    const refresh = cmdButton({ iconOnly: true, noStatus: true, resolve: () => ({
+      action: 'refresh', label: 'Refresh from car', icon: 'refresh',
+      title: 'Wake the car for a fresh report (once every 10 minutes)',
+    }) });
+    $('theme-btn').before(refresh.el);
   }
   refreshStatus();
   startPolling();

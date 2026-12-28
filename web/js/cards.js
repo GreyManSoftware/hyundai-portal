@@ -1,7 +1,8 @@
 // Dashboard-style cards, reused by several pages.
-import { fmtDistance, fmtSpeed, fmtEfficiency, convDistance, distLabel, fmtTemp } from './units.js';
-import { h, icon, clear, num, withUnit, fmtTime, fmtDateTime, fmtDay, DASH, aliveFn, currentMonth } from './util.js';
+import { fmtReportTime, fmtDistance, fmtSpeed, fmtEfficiency, convDistance, distLabel, fmtTemp } from './units.js';
+import { h, icon, clear, num, withUnit, fmtTime, fmtDay, DASH, aliveFn, currentMonth } from './util.js';
 import { api } from './api.js';
+import { vehiclePicture } from './appearance.js';
 import { profileButtons } from './profiles.js';
 import { onStatus } from './store.js';
 import { cost, rateLink } from './electricity.js';
@@ -58,16 +59,13 @@ function chargingLabel(ch, showRemaining) {
 export function heroCard() {
   const c = card(null, { cls: 'hero' });
   const ring = batteryRing();
-  const car = h('div', { class: 'hero-car' }, h('img', {
-    src: 'vehicle.svg', alt: '',
-    width: 420, height: 220,
-  }));
+  const picture = vehiclePicture();
   const name = h('h2', { class: 'hero-name' }, '–');
   let pillHost = h('span');
   const range = h('div', { class: 'hero-range' }, '–');
   const chips = h('div', { class: 'chips' });
-  const report = h('span', { class: 'muted' }, 'Last report –');
-  const refresh = cmdButton({ iconOnly: true, noStatus: true, resolve: () => ({ action: 'refresh', label: 'Refresh from car', icon: 'refresh' }) });
+  const report = h('span', { title: 'Time of the latest report from the car' });
+  const checked = h('span', { title: 'When the portal last retrieved data from Hyundai' });
   const actions = h('div', { class: 'quick tiles' },
     cmdButton({ variant: 'primary', resolve: R.lock }).el,
     holdButton({}).el,
@@ -80,13 +78,14 @@ export function heroCard() {
     h('div', { class: 'hero-info' },
       h('div', { class: 'hero-top' }, icon('car'), name, pillHost),
       range, chips,
-      h('div', { class: 'hero-report' }, report, refresh.el),
+      h('div', { class: 'hero-report muted' }, report, checked),
       profileButtons()),
-    car,
+    picture.el,
     actions));
   onStatus((s) => {
     if (!s) { c.ready(); return; }
-    name.textContent = (s.vehicle && s.vehicle.name) || 'My car';
+    picture.update(s.vehicle || {});
+    name.textContent = s.vehicle?.name || s.vehicle?.model || 'My car';
     pillHost.replaceWith(pillHost = lockPill(s));
     const b = s.battery || {};
     range.replaceChildren(h('span', { class: 'big' }, b.rangeValue == null ? DASH : num(convDistance(b.rangeValue, b.rangeUnit))), h('span', { class: 'muted' }, ` ${distLabel()} range`));
@@ -97,8 +96,8 @@ export function heroCard() {
       climateChip(s.climate),
       aux12Chip(s.battery && s.battery.aux12v)].filter(Boolean));
     ring.update(s.battery && s.battery.soc, ch.charging);
-    report.textContent = `Last report ${fmtTime(s.carUpdatedAt || s.fetchedAt)}`;
-    report.title = fmtDateTime(s.carUpdatedAt || s.fetchedAt);
+    report.textContent = 'Car report ' + fmtReportTime(s.carUpdatedAt);
+    checked.textContent = 'Portal checked ' + fmtReportTime(s.fetchedAt);
     c.ready();
   });
   return c.el;

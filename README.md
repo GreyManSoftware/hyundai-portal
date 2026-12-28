@@ -11,7 +11,8 @@ A self-hosted dashboard for one Hyundai and one household. Run it in Docker, ope
 - Location samples on each status read, trip summaries, battery graphs with charging periods and holiday mode.
 - Optional automatic door locking at saved places during scheduled windows.
 - Locking, climate profiles, charging, battery conditioning and other controls where supported. Surround View includes capture, latest image retrieval and a pannable viewer.
-- Search for the UK 2025 IONIQ 5 N owner's manual. Check the model and year before using it. The car illustration is generic.
+- Search for the UK 2025 IONIQ 5 N owner's manual. Check the model and year before using it.
+- The dashboard follows Hyundai's image for the linked vehicle, including trim and exterior colour where supplied. **Settings → Vehicle image** lets you change the displayed paint or restore Automatic. This affects only the portal.
 
 ## Quick start with Docker Compose
 
@@ -64,7 +65,9 @@ Read the risks below before connecting. In your local `.env` file, set the follo
 | `PORTAL_TIMEZONE` | IANA time zone for daily counters and trips. Defaults to Europe/London. |
 | `PORTAL_SOFT_LIMIT` | Estimated daily API call budget. Defaults to 150. |
 
-The dashboard checks cached status every six hours when parked and hourly while charging. Change both under **Settings**. Holiday mode pauses background polling. A manual refresh or control may wake the car. The portal cannot complete an interactive Hyundai one-time code prompt.
+By default, the portal checks Hyundai's stored status every six hours while parked and hourly while charging. In **Settings → Background checks**, choose presets or custom intervals, then select **Save intervals**. Display units have their own **Save units** button. Holiday mode pauses automatic checks.
+
+**Car report** shows when the car reported its status. **Portal checked** shows when the portal last retrieved data from Hyundai. The car's timestamp can stay the same across several successful checks. Use the refresh button beside the theme switch on any page to request a new report. This can wake the car and is limited to once every ten minutes. The portal cannot complete an interactive Hyundai one-time code prompt.
 
 ### Automatic door locking
 
@@ -75,6 +78,14 @@ Choose **Add schedule**, select the place, set the start and end times, and choo
 During a window the portal checks Hyundai's stored status every 30 minutes or sooner if your normal interval is shorter. Once it sees the car locked at the place, normal polling resumes. A later unlocked report can trigger another check. Holiday mode pauses automation. The portal must be running, and it may wake the car for fresh status and GPS. See **Log** for results.
 
 The portal cannot detect people or keys left inside. Missing vehicle signals, old GPS data, connectivity problems or API limits can prevent locking. Always verify the doors yourself when needed.
+
+### Vehicle images
+
+The portal checks every model returned by the EU integration for a factory image and exterior colour during the normal vehicle-list request. It can also look up an image using the factory model code, powertrain, production year and paint. Paint selection is available for images with a recognised paint code in the URL.
+
+If Hyundai has no usable image for your car, a **Model example** from [Hyundai UK](https://www.hyundai.com/uk/en/models.html) may appear. Its year, trim and colour can differ. The portal uses a generic illustration if no image matches. Image availability does not establish which vehicle commands your car supports.
+
+Your browser loads manufacturer images from `vehicle-assets.hyundai.com` or `dmassets.hyundai.com`. Hyundai receives the browser IP and requested vehicle variant. The request excludes the portal referrer, VIN and account credentials. Manufacturer images are not bundled in the Docker image.
 
 One instance serves one car. Keep a single application process per volume. Demo and live history use separate directories. Changing the username or configured VIN selects another directory. A change in the vehicle ID within the same directory blocks access to the new vehicle. Use a new volume for a different car.
 
