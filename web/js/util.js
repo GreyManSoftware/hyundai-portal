@@ -132,5 +132,5 @@ export function aliveFn() { const s = scope; return () => !s.dead; }
 export const themeColors = () => {
   const cs = getComputedStyle(document.documentElement);
   const g = (n) => cs.getPropertyValue(n).trim();
-  return { accent: g('--accent'), text: g('--text'), muted: g('--muted'), grid: g('--border'), surface: g('--surface'), ok: g('--ok'), warn: g('--warn') };
+  return { accent: g('--accent'), text: g('--text'), muted: g('--muted'), grid: g('--border'), surface: g('--surface'), ok: g('--ok'), plugged: g('--plugged'), warn: g('--warn') };
 };

@@ -6,7 +6,7 @@ import { vehiclePicture } from './appearance.js';
 import { profileButtons } from './profiles.js';
 import { onStatus } from './store.js';
 import { cost, rateLink } from './electricity.js';
-import { card, cmdButton, holdButton, batteryRing, chargeLimits, acChargeSpeed, carMap, themedChart } from './widgets.js';
+import { pluggedIdle, card, cmdButton, holdButton, batteryRing, chargeLimits, acChargeSpeed, carMap, themedChart } from './widgets.js';
 
 export const CLIMATE_DEFAULTS = { tempC: 21, durationMin: 10, defrost: false, steeringHeat: false, rearHeat: false, seats: { driver: 0, passenger: 0, rearLeft: 0, rearRight: 0 } };
 
@@ -44,7 +44,15 @@ function conditioningTile() {
   return [command.el, controlsLink];
 }
 
+function chargingBadge(ch, cls, showRemaining) {
+  if (pluggedIdle(ch)) {
+    return h('span', { class: cls + ' plugged-idle' }, icon('plug'), 'Plugged in · Not charging');
+  }
+  return h('span', { class: cls + (ch.charging ? ' accent' : '') }, icon('bolt'), chargingLabel(ch, showRemaining));
+}
+
 function chargingLabel(ch, showRemaining) {
+  if (ch.charging == null) return 'Charging unknown';
   if (!ch.charging) return 'Not charging';
   const power = ch.powerKw == null ? 'Charging' : `Charging · ${num(ch.powerKw, 1)} kW`;
   const minutes = ch.remainingMinutes;
@@ -91,7 +99,7 @@ export function heroCard() {
     range.replaceChildren(h('span', { class: 'big' }, b.rangeValue == null ? DASH : num(convDistance(b.rangeValue, b.rangeUnit))), h('span', { class: 'muted' }, ` ${distLabel()} range`));
     const ch = s.charging || {};
     clear(chips).append(...[
-      h('span', { class: `chip ${ch.charging ? 'accent' : ''}` }, icon('bolt'), chargingLabel(ch, true)),
+      chargingBadge(ch, 'chip', true),
       h('span', { class: 'chip' }, icon('plug'), ch.portOpen === null ? `Port ${DASH}` : ch.portOpen ? 'Port open' : 'Port closed'),
       climateChip(s.climate),
       aux12Chip(s.battery && s.battery.aux12v)].filter(Boolean));
@@ -139,9 +147,11 @@ export function chargingCard({ controls = false } = {}) {
     if (!s) { c.ready(); return; }
     const ch = s.charging || {};
     clear(state).append(
-      h('span', { class: `pill ${ch.charging ? 'accent' : ''}` }, icon('bolt'), chargingLabel(ch, controls)),
-      h('span', { class: 'pill' }, icon('plug'), ch.portOpen ? 'Port open' : ch.portOpen === false ? 'Port closed' : `Port ${DASH}`),
-      h('span', { class: 'pill' }, 'Plugged in: ', ch.pluggedIn === null || ch.pluggedIn === undefined ? DASH : ch.pluggedIn ? 'yes' : 'no'));
+      chargingBadge(ch, 'pill', controls),
+      h('span', { class: 'pill' }, icon('plug'), ch.portOpen ? 'Port open' : ch.portOpen === false ? 'Port closed' : `Port ${DASH}`));
+    if (!pluggedIdle(ch)) {
+      state.append(h('span', { class: 'pill' }, 'Plugged in: ', ch.pluggedIn == null ? DASH : ch.pluggedIn ? 'yes' : 'no'));
+    }
     c.ready();
   });
   return c.el;

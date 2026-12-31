@@ -60,35 +60,52 @@ function backupCard() {
   const summary = h('p', { class: 'muted small' }, 'Save battery and location history, cached trips, settings, climate profiles, commands and the latest camera capture.');
   const button = h('button', { type: 'button', class: 'btn small', id: 'backup-download' }, 'Download backup');
   const details = h('p', { class: 'muted small', role: 'status' }, 'This file contains private data, including saved locations and images. Store it securely. Account credentials and sign-in tokens are excluded.');
+  c.body.append(summary, button, details);
+  download(button, 'backup', 'Checking backup…', 'Verified backup ready to save');
+  c.ready();
+  return c.el;
+}
+
+function diagnosticsCard() {
+  const c = card('API diagnostics');
+  const button = h('button', { type: 'button', class: 'btn small', id: 'diagnostics-download' }, 'Download JSON');
+  c.body.append(h('p', { class: 'muted small' },
+    'The last 24 hours of filtered Hyundai status and trip responses. No extra vehicle checks.'),
+    button, h('p', { class: 'muted small' },
+      'Excludes credentials, location coordinates and photos. Keep the file private. It can reveal travel times and vehicle activity.'));
+  download(button, 'diagnostics', 'Preparing…', 'Diagnostics ready to save');
+  c.ready();
+  return c.el;
+}
+
+function download(button, kind, busy, done) {
+  const label = button.textContent;
   button.addEventListener('click', async () => {
     button.disabled = true;
-    button.textContent = 'Checking backup…';
+    button.textContent = busy;
     try {
-      const response = await fetch('/api/backup', { method: 'POST', headers: { 'X-Portal-Backup': '1' } });
+      const response = await fetch('/api/' + kind, { method: 'POST', headers: { ['X-Portal-' + kind]: '1' } });
       if (!response.ok) {
-        if (response.status === 401) throw new Error('Sign in again to download a backup.');
-        throw new Error((await response.json()).error || 'Backup failed');
+        if (response.status === 401) throw new Error('Sign in again to download this file.');
+        throw new Error((await response.json()).error || 'Download failed');
       }
       const blob = await response.blob();
       const name = response.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1];
-      if (!blob.size || !name) throw new Error('The server did not return a backup.');
+      if (!blob.size || !name) throw new Error('The server did not return a file.');
       const url = URL.createObjectURL(blob);
       const link = h('a', { href: url, download: name });
       document.body.append(link);
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
-      toast('Verified backup ready to save', 'ok', 3000);
+      toast(done, 'ok', 3000);
     } catch (error) {
       toast(error.message, 'error');
     } finally {
-      button.textContent = 'Download backup';
+      button.textContent = label;
       button.disabled = false;
     }
   });
-  c.body.append(summary, button, details);
-  c.ready();
-  return c.el;
 }
 
 // Keep a local draft for each card. Only changed keys go to the server.
@@ -231,7 +248,7 @@ export function settingsPage(root) {
   const electricity = electricityCard();
   const display = h('div', { class: 'card muted' }, 'Loading display units…');
   const polling = h('div', { class: 'card muted' }, 'Loading background checks…');
-  root.append(h('div', { class: 'grid' }, electricity, display, appearanceCard(), polling, holidayCard(), backupCard()));
+  root.append(h('div', { class: 'grid' }, electricity, display, appearanceCard(), polling, holidayCard(), backupCard(), diagnosticsCard()));
   if (location.hash.endsWith('/electricity')) electricity.querySelector('input').focus({ preventScroll: true });
 
   // Reload on entry so a stale tab never presents assumed defaults as the saved intervals.

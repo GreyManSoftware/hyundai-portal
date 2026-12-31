@@ -35,6 +35,7 @@ class HyundaiClient:
         self._lock = threading.RLock()
         self._vm = None
         self._legacy = None
+        self.responses = None
         self._vid: str | None = None
         self.login_ok = False
         self.last_error: str | None = None
@@ -85,6 +86,8 @@ class HyundaiClient:
                 password=self.s.password, pin=self.s.pin, token=token, language="en",
             )
             capture_appearance(self._vm.api)
+            if self.responses:
+                self.responses.observe_status(self._vm.api, lambda: self._vid)
 
         vm = self._vm
         try:
@@ -310,8 +313,17 @@ class HyundaiClient:
             self.calls += CALLS["trips"]
             h = self._legacy_headers()
             url = self._legacy.SPA_API_URL + f"vehicles/{self.vehicle.id}/{path}"
-            r = self._legacy.session.post(url, json=body, headers=h, timeout=(5, 30))
-            data = r.json()
+            source = ("trip-detail" if path == "tripinfo/detail" else
+                      "trips-month" if "setTripMonth" in body else "trips-day")
+            try:
+                r = self._legacy.session.post(url, json=body, headers=h, timeout=(5, 30))
+                data = r.json()
+            except Exception:
+                if self.responses:
+                    self.responses.record(source, None, failed=True)
+                raise
+            if self.responses:
+                self.responses.record(source, data, failed=data.get("retCode") != "S")
             if data.get("retCode") != "S":
                 if data.get("resCode") == "4002":
                     (self.s.data_dir / "legacy_device_id").unlink(missing_ok=True)

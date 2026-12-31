@@ -236,6 +236,23 @@ def create_app(settings: Settings | None = None, client: Any = None) -> FastAPI:
 
     exporting = threading.Lock()
 
+    @app.post("/api/diagnostics")
+    def diagnostics(request: Request):
+        if request.headers.get("x-portal-diagnostics") != "1":
+            return _err(400, "Use the diagnostics download in Settings.")
+        if not exporting.acquire(blocking=False):
+            return _err(409, "Another export is in progress.")
+        try:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
+            return Response(portal.responses.export(), media_type="application/json", headers={
+                "Content-Disposition": f'attachment; filename="hyundai-diagnostics-{stamp}.json"',
+                "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+            })
+        except Exception:
+            return _err(503, "Could not export diagnostics. Check storage.")
+        finally:
+            exporting.release()
+
     @app.post("/api/backup")
     def backup(request: Request):
         if request.headers.get("x-portal-backup") != "1":

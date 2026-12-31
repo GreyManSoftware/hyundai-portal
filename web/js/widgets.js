@@ -4,6 +4,9 @@ import { entryFor, isActive, onCommands, runCommand, STATUS_LABEL, blockedUntil 
 import { onStatus } from './store.js';
 import { chargeEstimate } from './electricity.js';
 
+// The port door and charging power don't prove a cable is attached.
+export const pluggedIdle = state => state?.pluggedIn === true && state.charging === false;
+
 // ---------- card ----------
 export function card(title, { actions, cls = '', sub } = {}) {
   const body = h('div', { class: 'card-body' });

@@ -2,7 +2,7 @@ import { api } from './api.js';
 import { ACTION_LABEL } from './commands.js';
 import { onStatus } from './store.js';
 import { aliveFn, fmtDateTime, fmtTime, h, num, TZ } from './util.js';
-import { card, themedChart } from './widgets.js';
+import { card, pluggedIdle, themedChart } from './widgets.js';
 
 const ranges = [[1, '24 hours'], [7, '7 days'], [30, '30 days']];
 const dateTick = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, day: 'numeric', month: 'short' });
@@ -16,13 +16,14 @@ export function batteryHistoryPage(root) {
   let days = 7, request = 0, lastReport = null;
   const highVoltage = historyCard({
     title: 'High-voltage battery',
-    label: 'High-voltage state of charge with charging periods highlighted',
-    note: 'Charging highlights are based on saved checks. Short sessions between checks may be missed.',
+    label: 'High-voltage battery level with charging and plugged-in idle periods',
+    note: 'Highlights show saved checks. Unmarked periods may include unknown cable states or sessions between checks.',
     series: 'soc',
     build: socConfig,
     legend: h('div', { class: 'charge-history-legend muted small' },
       h('span', { class: 'soc' }, 'Battery level'),
-      h('span', { class: 'charging' }, 'Charging reported')),
+      h('span', { class: 'charging' }, 'Charging'),
+      h('span', { class: 'plugged-idle' }, 'Plugged in · Not charging')),
   });
   const aux = historyCard({
     title: '12 V battery',
@@ -82,7 +83,8 @@ function historyCard({ title, label, note, series, build, legend }) {
         plot.hidden = false;
         const config = (colors) => build(data, days, colors);
         if (chart) chart.set(config); else chart = themedChart(canvas, config);
-        status.textContent = note;
+        const cableUnknown = series === 'soc' && data.points.every(p => p.pluggedIn == null);
+        status.textContent = cableUnknown ? 'No cable state recorded in this range. Charging is shown where reported.' : note;
       }
     } catch (error) {
       if (!current()) return;
@@ -104,15 +106,18 @@ function timeAxis(data, days) {
 }
 
 function socConfig(data, days, colors) {
-  const points = data.points.map((p) => ({ x: Date.parse(p.t), y: p.soc, charging: p.charging }));
+  const points = data.points.map(p => ({
+    x: Date.parse(p.t), y: p.soc,
+    state: p.charging === true ? 'charging' : pluggedIdle(p) ? 'plugged' : null,
+  }));
   const periods = [];
   for (const [i, point] of points.entries()) {
-    if (!point.charging) continue;
+    if (!point.state) continue;
     const previous = points[i - 1];
-    if (previous?.charging && point.x - previous.x <= maxReportGap) {
+    if (previous?.state === point.state && point.x - previous.x <= maxReportGap) {
       periods[periods.length - 1].end = point.x;
     } else {
-      periods.push({ start: point.x, end: point.x });
+      periods.push({ start: point.x, end: point.x, state: point.state });
     }
   }
   return {
@@ -130,8 +135,8 @@ function socConfig(data, days, colors) {
       beforeDatasetsDraw({ ctx, chartArea, scales: { x } }) {
         const { left, right, top, bottom } = chartArea;
         ctx.save();
-        ctx.fillStyle = colors.ok;
         for (const period of periods) {
+          ctx.fillStyle = period.state === 'charging' ? colors.ok : colors.plugged;
           const start = x.getPixelForValue(period.start);
           const end = x.getPixelForValue(period.end);
           const bandLeft = Math.max(left, Math.min(start, right - 4));
@@ -153,7 +158,12 @@ function socConfig(data, days, colors) {
         legend: { display: false },
         tooltip: { callbacks: {
           title: ([{ raw }]) => fmtDateTime(raw.x),
-          label: ({ raw }) => ` ${num(raw.y)}%${raw.charging ? ' · Charging' : ''}`,
+          label: ({ raw }) => {
+            const level = raw.y == null ? 'Level unavailable' : num(raw.y) + '%';
+            if (raw.state === 'charging') return level + ' · Charging';
+            if (raw.state === 'plugged') return level + ' · Plugged in, not charging';
+            return level;
+          },
         } },
       },
       scales: {

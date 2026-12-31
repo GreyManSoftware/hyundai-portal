@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from portal.autolock import Rule, Schedule
 from portal.appearance import capture_appearance, display_vehicle, vehicle_details
 from portal.config import Settings
+from portal.diagnostics import ResponseHistory
 from portal.energy import estimate_trips
 from portal.fake import FakeClient
 from portal.hyundai import HyundaiClient, LoginBlocked, snapshot
@@ -608,36 +609,113 @@ def test_store_migrates_old_readings_table(tmp_path):
     db.execute("INSERT INTO readings VALUES (1, 90, 0, 100)")
     db.commit(); db.close()
     s = Store(tmp_path / "old.db")
-    s.add_reading(2, 89, False, 101, 85)
+    s.add_reading(2, 89, False, 101, 85, plugged_in=False)
     assert [r["aux12v"] for r in s.readings_since(0)] == [None, 85.0]
+    assert [r["plugged_in"] for r in s.readings_since(0)] == [None, 0]
+    s.recover_plug_state(2, True)
+    assert [r["plugged_in"] for r in s.readings_since(0)] == [None, 0]
 
 
 def test_soc_history_reads_saved_samples_without_polling(tmp_path):
     clock = Clock()
     store = Store(tmp_path / "portal.db")
-    for seconds_ago, soc, charging in [
-        (7 * 86400 + 1, 30, False),
-        (2 * 86400, 45, None),
-        (7200, 55, True),
-        (3600, None, True),
-        (1800, 65, False),
+    for seconds_ago, soc, charging, plugged in [
+        (7 * 86400 + 1, 30, False, True),
+        (2 * 86400, 45, None, None),
+        (7200, 55, True, True),
+        (3600, None, True, None),
+        (1800, 65, False, False),
+        (900, 65, False, None),
     ]:
-        store.add_reading(clock.t - seconds_ago, soc, charging, None, aux12v=90)
+        store.add_reading(clock.t - seconds_ago, soc, charging, None, aux12v=90, plugged_in=plugged)
+    store.cache_put("latest_vehicle_status", {"fetchedAt": clock.t - 900,
+                    "snapshot": {"charging": {"charging": False, "pluggedIn": True}}})
 
     client = FakeClient()
     app = create_app(demo_settings(tmp_path), client=client)
     app.state.portal.clock = clock
     api = signed_in(app)
     for days, expected in [
-        (1, [(55, True), (None, True), (65, False)]),
-        (7, [(45, None), (55, True), (None, True), (65, False)]),
+        (1, [(55, True, True), (None, True, None), (65, False, False), (65, False, True)]),
+        (7, [(45, None, None), (55, True, True), (None, True, None), (65, False, False), (65, False, True)]),
     ]:
         response = api.get("/api/history/soc", params={"days": days})
         assert response.status_code == 200
         data = response.json()
         assert (dt.datetime.fromisoformat(data["to"]) - dt.datetime.fromisoformat(data["from"])).days == days
-        assert [(p["soc"], p["charging"]) for p in data["points"]] == expected
+        assert [(p["soc"], p["charging"], p["pluggedIn"]) for p in data["points"]] == expected
     assert client.calls == 0
+    client.state["charging"].update(charging=False, pluggedIn=True)
+    app.state.portal.poll_once()
+    latest = api.get("/api/history/soc").json()["points"][-1]
+    assert latest["pluggedIn"] is True and latest["charging"] is False
+    clock.t += 60
+    client.state["charging"].update(pluggedIn=None, portOpen=True, powerKw=0)
+    app.state.portal.poll_once()
+    assert api.get("/api/history/soc").json()["points"][-1]["pluggedIn"] is None
+
+
+def test_rolling_responses_filter_selected_vehicle_and_expire(tmp_path):
+    import json
+    import sqlite3
+
+    clock = Clock()
+    history = ResponseHistory(tmp_path, clock)
+    raw = {"serviceNo": 999999, "lastUpdateTime": "2026-11-17T12:00:00Z",
+           "state": {"Vehicle": {"Green": {"ChargingInformation": {"ConnectorFastening": {"State": 1}},
+                                           "newMeasurement": 42, "access_token": "999999",
+                                           "VehicleId": 999999, "message": "private note"},
+                                 "Location": {"lat": 999999}, "Camera": {"photo": "private"}}}}
+    calls = []
+
+    def status(token, vehicle):
+        calls.append(vehicle.id)
+        if len(calls) == 3:
+            raise RuntimeError("private upstream error")
+        return raw
+
+    api = SimpleNamespace(get_stored_status=status)
+    history.observe_status(api, lambda: "selected")
+    for vid in ["other", "selected"]:
+        assert api.get_stored_status(None, SimpleNamespace(id=vid)) is raw
+    clock.t += 60
+    with pytest.raises(RuntimeError):
+        api.get_stored_status(None, SimpleNamespace(id="selected"))
+    assert calls == ["other", "selected", "selected"]
+    history.record("trips-day", {"retCode": "S", "resMsg": {"dayTripList": [
+        {"serviceTID": 999999, "tripDist": 14.5, "longitude": 999999, "tripStartTime": "1037"}]}})
+    exported = history.export()
+    assert b"999999" not in exported and b"private" not in exported
+    first, failed, last = json.loads(exported)["samples"]
+    green = first["response"]["state"]["Vehicle"]["Green"]
+    assert green["ChargingInformation"]["ConnectorFastening"]["State"] == 1
+    assert green["newMeasurement"] == 42 and raw["state"]["Vehicle"]["Green"]["message"] == "private note"
+    assert failed["failed"] and failed["response"] is None
+    assert last["response"]["resMsg"]["dayTripList"] == [{"tripDist": 14.5, "tripStartTime": "1037"}]
+    clock.t += 86400 - 60
+    reopened = ResponseHistory(tmp_path, clock)
+    assert json.loads(reopened.export())["samples"] == [failed, last]
+    clock.t += 60
+    reopened.prune()
+    with sqlite3.connect(reopened.path) as db:
+        assert db.execute("SELECT count(*) FROM responses").fetchone()[0] == 0
+
+
+def test_diagnostic_size_limit_and_storage_failure_leave_live_status_usable(tmp_path, monkeypatch):
+    import json
+    from portal import diagnostics
+
+    history = ResponseHistory(tmp_path, Clock())
+    history.record("status", None, failed=True)
+    first = json.loads(history.export())["samples"][0]
+    monkeypatch.setattr(diagnostics, "MAX_BYTES", len(json.dumps(first)))
+    history.record("status", None, failed=True)
+    assert json.loads(history.export())["samples"] == [first]
+
+    history.path = tmp_path  # a directory cannot be opened as a database
+    api = SimpleNamespace(get_stored_status=lambda token, vehicle: {"state": {"Green": {}}})
+    history.observe_status(api, lambda: "selected")
+    assert api.get_stored_status(None, SimpleNamespace(id="selected")) == {"state": {"Green": {}}}
 
 
 def test_location_history_recovers_cached_report_and_keeps_repeated_fixes(tmp_path):
@@ -730,6 +808,7 @@ def test_api_auth_and_flow(tmp_path):
     assert c.get("/api/status").status_code == 401
     assert c.get("/api/history/soc").status_code == 401
     assert c.post("/api/backup", headers={"X-Portal-Backup": "1"}).status_code == 401
+    assert c.post("/api/diagnostics", headers={"X-Portal-Diagnostics": "1"}).status_code == 401
     assert c.get("/api/history/location").status_code == 401
     assert c.get("/api/auto-lock").status_code == 401
     assert c.put("/api/settings/paint", json={}).status_code == 401
@@ -740,6 +819,11 @@ def test_api_auth_and_flow(tmp_path):
     assert c.get("/api/session").json() == {"authenticated": True, "passcodeRequired": True}
     st = c.get("/api/status").json()
     assert st["battery"]["soc"] == 93 and st["service"]["loginOk"] is True
+    assert c.post("/api/diagnostics").status_code == 400
+    exported = c.post("/api/diagnostics", headers={"X-Portal-Diagnostics": "1"})
+    assert exported.status_code == 200 and exported.json() == {"windowHours": 24, "samples": []}
+    assert "no-store" in exported.headers["cache-control"]
+    assert 'attachment;' in exported.headers["content-disposition"]
     url = "/api/settings/paint"
     car = st["vehicle"]
     paint = {"vehicleId": car["id"], "paintCode": "XGE"}

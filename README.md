@@ -69,6 +69,16 @@ By default, the portal checks Hyundai's stored status every six hours while park
 
 **Car report** shows when the car reported its status. **Portal checked** shows when the portal last retrieved data from Hyundai. The car's timestamp can stay the same across several successful checks. Use the refresh button beside the theme switch on any page to request a new report. This can wake the car and is limited to once every ten minutes. The portal cannot complete an interactive Hyundai one-time code prompt.
 
+### Cable state and battery history
+
+**Battery history** marks charging in green and **Plugged in · Not charging** in purple. Purple requires both a confirmed cable connection and an explicit report that charging is off. An open port or zero power alone is inconclusive. The chart uses saved observations, so it can miss activity between checks. Unknown states and gaps over eight hours break the bands. Older samples generally have no cable state.
+
+### API diagnostics
+
+**Settings → API diagnostics → Download JSON** exports up to 24 hours of filtered Hyundai status and trip responses for troubleshooting. This adds no vehicle checks. The portal records measurements and timestamps, with a failure marker when a response is unavailable. It excludes authentication traffic, identifiers, GPS coordinates, photos and free text. Demo mode has no Hyundai responses.
+
+The separate local `responses.db` is excluded from portal backups. The running service removes expired entries every minute and also checks expiry at startup and on access. It retains up to 32 MiB of entries and replaces individual responses over 1 MiB with a size marker. Downloads can reveal vehicle activity and travel times. Keep them private and delete them when finished.
+
 ### Automatic door locking
 
 Open **Schedules → Add place**. Pick a frequent place from the last 90 days or choose **Draw circle** and tap the centre and edge on the map. You can also save a point from **Location**. Check the position and radius before saving.

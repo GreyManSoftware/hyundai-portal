@@ -40,6 +40,8 @@ class Store:
             cols = {r[1] for r in self._db.execute("PRAGMA table_info(readings)")}
             if "aux12v" not in cols:
                 self._db.execute("ALTER TABLE readings ADD COLUMN aux12v REAL")
+            if "plugged_in" not in cols:
+                self._db.execute("ALTER TABLE readings ADD COLUMN plugged_in INTEGER")
             self._db.commit()
 
     def _exec(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
@@ -51,14 +53,19 @@ class Store:
 
     # readings
     def add_reading(self, ts: float, soc: int | None, charging: bool | None, odometer: float | None,
-                    aux12v: float | None = None) -> None:
-        if soc is None and aux12v is None:
+                    aux12v: float | None = None, *, plugged_in: bool | None = None) -> None:
+        if soc is None and aux12v is None and charging is None and plugged_in is None:
             return
         self._exec(
-            "INSERT OR REPLACE INTO readings (ts, soc, charging, odometer, aux12v) VALUES (?,?,?,?,?)",
+            "INSERT OR REPLACE INTO readings (ts, soc, charging, odometer, aux12v, plugged_in) VALUES (?,?,?,?,?,?)",
             (ts, None if soc is None else float(soc), None if charging is None else int(bool(charging)),
-             odometer, None if aux12v is None else float(aux12v)),
+             odometer, None if aux12v is None else float(aux12v), plugged_in if type(plugged_in) is bool else None),
         )
+
+    def recover_plug_state(self, ts: float, plugged_in: bool | None) -> None:
+        # Older versions kept one full report. Only enrich the matching sample.
+        if type(plugged_in) is bool:
+            self._exec("UPDATE readings SET plugged_in = ? WHERE ts = ? AND plugged_in IS NULL", (plugged_in, ts))
 
     def readings_since(self, ts: float) -> list[dict[str, Any]]:
         return [dict(r) for r in self._exec("SELECT * FROM readings WHERE ts >= ? ORDER BY ts", (ts,))]

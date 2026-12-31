@@ -87,7 +87,7 @@ function charging(root) {
     rows.replaceChildren(healthListRaw([
       ['State of charge', b.soc == null ? DASH : `${num(b.soc)}%`],
       ['Range', fmtDistance(b.rangeValue, b.rangeUnit, 0)],
-      ['Charging', c.charging ? `Yes, ${num(c.powerKw, 1)} kW` : 'No'],
+      ['Charging', c.charging == null ? DASH : c.charging ? `Yes, ${num(c.powerKw, 1)} kW` : 'No'],
       ['Plugged in', c.pluggedIn == null ? DASH : c.pluggedIn ? 'Yes' : 'No'],
       ['Charge port', c.portOpen == null ? DASH : c.portOpen ? 'Open' : 'Closed'],
       ['AC limit', c.limitAc == null ? DASH : `${c.limitAc}%`],

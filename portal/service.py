@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from . import autolock
 from .appearance import PAINT, display_vehicle
 from .config import Settings
+from .diagnostics import ResponseHistory
 from .energy import GAP_SECONDS, estimate_trips, recent_efficiency
 from .hyundai import LoginBlocked
 from .store import Store
@@ -173,6 +174,9 @@ class Portal:
         self.client = client
         self.store = store
         self.clock = clock
+        self.responses = ResponseHistory(settings.data_dir, clock)
+        if hasattr(client, "responses"):
+            client.responses = self.responses
         self.sleep = sleep
         self.tz = ZoneInfo(settings.timezone)
         cached = store.cache_get("latest_vehicle_status", None) or {}
@@ -181,6 +185,7 @@ class Portal:
         # Older releases only retained the last GPS report. Preserve its original sample time.
         if self._status and self._fetched_at is not None:
             store.add_location(self._fetched_at, self._status.get("location"))
+            store.recover_plug_state(self._fetched_at, _get(self._status, "charging", "pluggedIn"))
         self._next_poll: float = 0.0
         self._last_refresh: float = 0.0
         self._lock_window = None
@@ -328,6 +333,7 @@ class Portal:
     def _poll_loop(self) -> None:
         while True:
             self._wake.clear()
+            self.responses.prune()
             with self._lock:
                 now = self.clock()
                 holiday = self.settings()["holiday"]
@@ -366,7 +372,8 @@ class Portal:
         b, c, h = snap.get("battery") or {}, snap.get("charging") or {}, snap.get("health") or {}
         with self._lock:
             fetched_at = self.clock()
-            self.store.add_reading(fetched_at, b.get("soc"), c.get("charging"), h.get("odometerValue"), b.get("aux12v"))
+            self.store.add_reading(fetched_at, b.get("soc"), c.get("charging"), h.get("odometerValue"),
+                                   b.get("aux12v"), plugged_in=c.get("pluggedIn"))
             self.store.add_location(fetched_at, snap.get("location"))
             self.store.cache_put("latest_vehicle_status", {"snapshot": snap, "fetchedAt": fetched_at})
             self._status = snap
@@ -646,9 +653,10 @@ class Portal:
         since = now - max(1, min(days, 90)) * 86400
         points = [
             {"t": _iso(r["ts"]), "soc": r["soc"],
-             "charging": None if r["charging"] is None else bool(r["charging"])}
+             "charging": None if r["charging"] is None else bool(r["charging"]),
+             "pluggedIn": None if r["plugged_in"] is None else bool(r["plugged_in"])}
             for r in self.store.readings_since(since)
-            if r["ts"] <= now and (r["soc"] is not None or r["charging"] is not None)
+            if r["ts"] <= now
         ]
         return {"from": _iso(since), "to": _iso(now), "points": points}
 
