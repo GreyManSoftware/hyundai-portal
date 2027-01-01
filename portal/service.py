@@ -496,12 +496,15 @@ class Portal:
                 capture = action == "surround_capture"
                 self._update(cmd, "waiting", "Waiting for Hyundai to return the camera image")
                 photo = encode_capture(self.client.surround_view(capture=capture), cid)
-                previous = self.surround_view()
-                if capture or not previous or not previous["capturedAt"] or (
-                    photo["capturedAt"] and dt.datetime.fromisoformat(photo["capturedAt"])
-                    >= dt.datetime.fromisoformat(previous["capturedAt"])
-                ):
-                    self.store.cache_put("surround_view", photo)
+                previous = None if capture else self.surround_view()
+                # Every new shutter request is distinct. Re-reading the same saved frame is not.
+                duplicate = (previous and photo["capturedAt"] == previous["capturedAt"]
+                             and photo["views"] == previous["views"])
+                older = previous and previous["capturedAt"] and (
+                    not photo["capturedAt"] or dt.datetime.fromisoformat(photo["capturedAt"])
+                    < dt.datetime.fromisoformat(previous["capturedAt"]))
+                if not duplicate and not older:
+                    self.store.save_capture(photo)
                 self._update(cmd, "confirmed", "Surround View image ready", done=True)
                 return
             self.client.send(action, params)

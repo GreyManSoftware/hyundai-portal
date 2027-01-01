@@ -152,6 +152,37 @@ def create_app(settings: Settings | None = None, client: Any = None) -> FastAPI:
         response.headers["Cache-Control"] = "private, no-store"
         return {"capture": portal.surround_view()}
 
+    @app.get("/api/surround-view/gallery")
+    def gallery(response: Response, offset: int = Query(0, ge=0, le=1000000),
+                limit: int = Query(6, ge=1, le=24)) -> dict:
+        response.headers["Cache-Control"] = "private, no-store"
+        page = portal.store.gallery(offset, limit)
+        for item in page["items"]:
+            item["savedAt"] = datetime.fromtimestamp(item["savedAt"], timezone.utc).isoformat()
+        return page
+
+    @app.get("/api/surround-view/gallery/{cid}")
+    def saved_capture(cid: str, response: Response) -> Any:
+        response.headers["Cache-Control"] = "private, no-store"
+        photo = portal.store.capture(cid)
+        if not photo:
+            return _err(404, "This capture is no longer available.")
+        return {"capture": photo}
+
+    @app.delete("/api/surround-view/gallery/{cid}")
+    def delete_capture(cid: str) -> Response:
+        if not portal.store.delete_capture(cid):
+            return _err(404, "This capture is no longer available.")
+        return Response(status_code=204)
+
+    @app.put("/api/surround-view/retention")
+    def capture_retention(body: dict = Body(...)) -> Response:
+        keep = body.get("keep")
+        if type(keep) is not int or keep not in (0, 10, 25, 50, 100):
+            raise BadRequest("Choose all captures or the latest 10, 25, 50 or 100.")
+        portal.store.set_capture_limit(keep)
+        return Response(status_code=204)
+
     @app.get("/api/manuals/search")
     def search_manual(q: str = "") -> Any:
         if len(q) > 120:

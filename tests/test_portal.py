@@ -892,11 +892,13 @@ def test_api_settings(tmp_path):
     assert c.put("/api/settings", json={"holiday": {"manual": "yes"}}).status_code == 400
 
 
-def test_surround_view_is_queued_and_serves_only_the_latest_image(tmp_path):
+def test_surround_view_queues_and_archives_captures(tmp_path):
     app = create_app(demo_settings(tmp_path), client=FakeClient())
     c = TestClient(app)
     path = "/api/surround-view"
+    gallery = path + "/gallery"
     assert c.get(path).status_code == 401
+    assert c.get(gallery).status_code == c.delete(gallery + "/old").status_code == 401
     assert c.post("/api/login", json={"passcode": TEST_PASSWORD}).status_code == 204
     assert c.get(path).json() == {"capture": None}
     assert c.post("/api/commands", json={"action": "surround_capture"}).status_code == 400
@@ -914,9 +916,55 @@ def test_surround_view_is_queued_and_serves_only_the_latest_image(tmp_path):
     assert set(photo["views"]) == {"top", "front", "rear", "left", "right"}
     assert base64.b64decode(photo["views"]["top"]).startswith(b"\xff\xd8")
     assert set(photo) == {"id", "capturedAt", "views"}
+    client = app.state.portal.client
+    same = client.surround_view(capture=False)
+    client.surround_view = lambda **kwargs: same
     retry = c.post("/api/commands", json={"action": "surround_load"}).json()["commandId"]
     app.state.portal.run_command(retry)
+    app.state.portal.run_command(app.state.portal.submit("surround_load", None))
     assert c.get(path).json()["capture"]["id"] == retry
+    page = c.get(gallery, params={"limit": 1})
+    assert page.headers["cache-control"] == "private, no-store"
+    assert page.json()["total"] == 2 and page.json()["keep"] == 0
+    latest, = page.json()["items"]
+    assert latest["id"] == retry and "views" not in latest
+    assert base64.b64decode(latest["preview"]).startswith(b"\xff\xd8")
+    assert c.get(gallery + "?offset=1").json()["items"][0]["id"] == cid
+    detail = c.get(f"{gallery}/{cid}")
+    assert detail.headers["cache-control"] == "private, no-store"
+    assert detail.json()["capture"] == photo
+    assert c.delete(f"{gallery}/{retry}").status_code == 204
+    assert c.get(path).json()["capture"] == photo
+    assert c.get(f"{gallery}/{retry}").status_code == 404
+    assert c.delete(f"{gallery}/{cid}").status_code == 204
+    assert c.get(path).json()["capture"] is None
+    assert c.get(gallery).json()["items"] == []
+
+    for i in range(11):
+        app.state.portal.store.save_capture({**photo, "id": str(i)})
+    retention = path + "/retention"
+    assert c.put(retention, json={"keep": -1}).status_code == 400
+    assert c.put(retention, json={"keep": 10}).status_code == 204
+    assert c.get(gallery + "/0").status_code == 404
+    app.state.portal.store.save_capture(photo)
+    assert c.get(gallery + "/1").status_code == 404
+    assert c.get(gallery).json()["total"] == 10
+    assert c.put(retention, json={"keep": 0}).status_code == 204
+    app.state.portal.store.save_capture({**photo, "id": "extra"})
+    assert c.get(gallery).json()["total"] == 11
+
+
+def test_gallery_imports_latest_once_and_preserves_undated_capture(tmp_path):
+    path = tmp_path / "portal.db"
+    legacy = Store(path)
+    photo = encode_capture(FakeClient().surround_view(capture=True), "old")
+    photo.update(capturedAt=None, cameraFov={"front": 160})
+    legacy.cache_put("surround_view", photo)
+    assert Store(path).capture("old") == photo
+    store = Store(path)
+    assert store.gallery(0, 6)["total"] == 1
+    assert store.delete_capture("old")
+    assert Store(path).gallery(0, 6)["total"] == 0
 
 
 @pytest.mark.parametrize("upstream_message,expected", [
@@ -1105,6 +1153,9 @@ def test_backup_round_trip(tmp_path, monkeypatch):
     c = signed_in(create_app(demo_settings(tmp_path)))
     assert c.get("/api/status").status_code == 200
     assert c.put("/api/settings", json={"ratePence": 12.5}).is_success
+    frame = encode_capture(FakeClient().surround_view(capture=True), "first")
+    c.app.state.portal.store.save_capture(frame)
+    c.app.state.portal.store.save_capture({**frame, "id": "second"})
     (tmp_path / "token.json").write_text("excluded-from-snapshot")
     assert c.post("/api/backup").status_code == 400
     headers = {"X-Portal-Backup": "1"}
@@ -1120,6 +1171,8 @@ def test_backup_round_trip(tmp_path, monkeypatch):
     restored = tmp_path / "restored"
     result = restore(path, restored, fake=True)
     assert result["soc"] == result["aux12v"] == result["locations"] == 1
+    assert result["captures"] == 2
+    assert Store(restored / "portal.db").capture("first") == frame
     assert Store(restored / "portal.db").cache_get("settings", None)["ratePence"] == 12.5
     with pytest.raises(FileExistsError):
         restore(path, restored, fake=True)

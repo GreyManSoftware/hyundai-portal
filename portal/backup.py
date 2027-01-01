@@ -29,6 +29,8 @@ def verify(db: sqlite3.Connection) -> dict:
     if db.execute("SELECT 1 FROM commands WHERE status IN ('queued','sending','waiting')").fetchone():
         raise ValueError("Wait for active car commands to finish.")
     counts = {name: db.execute(f"SELECT count(*) FROM {name}").fetchone()[0] for name in TABLES}
+    if "captures" in tables:
+        counts["captures"] = db.execute("SELECT count(*) FROM captures").fetchone()[0]
     counts["aux12v"], counts["soc"] = db.execute("SELECT count(aux12v),count(soc) FROM readings").fetchone()
     counts["tripDays"] = db.execute("SELECT count(*) FROM cache WHERE key GLOB 'trips_day:*'").fetchone()[0]
     for key in ("settings", "climate_profiles", "surround_view", "latest_vehicle_status"):

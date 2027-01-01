@@ -57,7 +57,7 @@ function electricityCard() {
 
 function backupCard() {
   const c = card('Backup');
-  const summary = h('p', { class: 'muted small' }, 'Save battery and location history, cached trips, settings, climate profiles, commands and the latest camera capture.');
+  const summary = h('p', { class: 'muted small' }, 'Save battery and location history, cached trips, settings, climate profiles, commands and the camera gallery.');
   const button = h('button', { type: 'button', class: 'btn small', id: 'backup-download' }, 'Download backup');
   const details = h('p', { class: 'muted small', role: 'status' }, 'This file contains private data, including saved locations and images. Store it securely. Account credentials and sign-in tokens are excluded.');
   c.body.append(summary, button, details);

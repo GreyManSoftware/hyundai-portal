@@ -10,7 +10,7 @@ A self-hosted dashboard for one Hyundai and one household. Run it in Docker, ope
 - Trips, estimated journey efficiency, cost per journey and estimated cost to charge. Set your electricity price in pence per kWh under **Settings**.
 - Location samples on each status read, trip summaries, battery graphs with charging periods and holiday mode.
 - Optional automatic door locking at saved places during scheduled windows.
-- Locking, climate profiles, charging, battery conditioning and other controls where supported. Surround View includes capture, latest image retrieval and a pannable viewer.
+- Locking, climate profiles, charging, battery conditioning and other controls where supported. Surround View includes a capture gallery and a pannable viewer.
 - Search for the UK 2025 IONIQ 5 N owner's manual. Check the model and year before using it.
 - The dashboard follows Hyundai's image for the linked vehicle, including trim and exterior colour where supplied. **Settings → Vehicle image** lets you change the displayed paint or restore Automatic. This affects only the portal.
 
@@ -75,6 +75,12 @@ Choose 1h, 6h, 24h, 7d or 30d, or drag across either battery graph to zoom both 
 
 **Battery history** marks charging in green and **Plugged in · Not charging** in purple. Purple requires both a confirmed cable connection and an explicit report that charging is off. An open port or zero power alone is inconclusive. The chart uses saved observations, so it can miss activity between checks. Unknown states and gaps over eight hours break the bands. Older samples generally have no cable state.
 
+### Capture gallery
+
+Open **Surround View** to browse saved captures by date and time. Select a thumbnail to switch between camera views, pan or zoom, and download the selected camera's original JPEG. Browsing uses local data. **Take capture** can wake the car. **Open saved photo** only previews a file on your device.
+
+The gallery starts with the last capture saved by an older release and keeps all new captures by default. Choose **Keep** to limit storage to the latest 10, 25, 50 or 100 captures. Confirming a limit permanently removes older entries. **Delete capture** removes every camera view from that capture. Neither action changes previous backups.
+
 ### API diagnostics
 
 **Settings → API diagnostics → Download JSON** exports up to 24 hours of filtered Hyundai status and trip responses for troubleshooting. This adds no vehicle checks. The portal records measurements and timestamps, with a failure marker when a response is unavailable. It excludes authentication traffic, identifiers, GPS coordinates, photos and free text. Demo mode has no Hyundai responses.
@@ -104,14 +110,14 @@ One instance serves one car. Keep a single application process per volume. Demo 
 ## Privacy and limitations
 
 - Anyone signed in can see your location and images and operate supported controls. Use a strong password. The supplied configuration binds only to the Docker host's loopback address. For phone access, use a private VPN or an authenticated HTTPS reverse proxy. Keep the raw HTTP port off the public internet.
-- Your credentials are in your local environment file and visible to Docker administrators. The Docker volume stores login tokens, status, location samples, trips, command history and the latest camera capture in readable form. Protect the host and backups. Signing out ends browser access on that device. Background polling continues. Restarting the container invalidates all portal sessions.
+- Your credentials are in your local environment file and visible to Docker administrators. The Docker volume stores login tokens, status, location samples, trips, command history and the camera gallery in readable form. Protect the host and backups. Signing out ends browser access on that device. Background polling continues. Restarting the container invalidates all portal sessions.
 - Map tiles are requested from OpenStreetMap and can reveal the viewed area. The browser also loads Google Fonts and assets from cdnjs. Manual search fetches an index from Hyundai. No project-operated cloud relay is required.
 - Remote commands can affect a real vehicle. Verify the result in the car or official app if confirmation is unclear. Repeated polling or wake requests may contribute to 12 V drain, rate limits or loss of access. Unofficial endpoints may stop working. Check applicable service terms and use at your own risk.
 - Journey energy is estimated from battery readings or a recent average. Location samples can repeat an older fix. Estimates exclude charging losses and fixed fees. One tariff applies to all dates.
 
 ## Updates and backups
 
-Use **Settings → Backup → Download backup** while signed in. The download is a consistent SQLite snapshot checked for database integrity. Finish outstanding car commands first. Saved locations, history, cached trip details, settings, profiles, the latest saved camera image and the command log are included. Keep this unencrypted file private and download only over a trusted connection. Account login files, access tokens and browser sessions are excluded. Store your local configuration separately.
+Use **Settings → Backup → Download backup** while signed in. The download is a consistent SQLite snapshot checked for database integrity. Finish outstanding car commands first. Saved locations, history, cached trip details, settings, profiles, the camera gallery and the command log are included. Keep this unencrypted file private and download only over a trusted connection. Account login files, access tokens and browser sessions are excluded. Store your local configuration separately.
 
 To restore a trusted snapshot, put a copy named `backup.sqlite3` beside the Compose file in a fresh project with the same vehicle configuration and demo or live mode. Stop the old instance first. The following example uses a new project name and volume. The restore refuses to overwrite an existing data directory. Keep the previous volume until you have verified your history.
 

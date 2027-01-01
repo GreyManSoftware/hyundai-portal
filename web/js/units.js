@@ -64,6 +64,15 @@ export function fmtReportTime(iso) {
   const day = dtf('day', { year: 'numeric', month: 'numeric', day: 'numeric' });
   return day.format(new Date(iso)) === day.format(new Date()) ? fmtTime(iso) : fmtDateTime(iso);
 }
+export function fmtCaptureTime(iso, timeOnly = false) {
+  if (!valid(iso)) return DASH;
+  const time = fix(dtf('capture', { hour: units.clock === '12h' ? 'numeric' : '2-digit',
+    minute: '2-digit', second: '2-digit' }).format(new Date(iso)));
+  return timeOnly ? time : fmtCaptureDate(iso) + ', ' + time;
+}
+export function fmtCaptureDate(iso) {
+  return valid(iso) ? dtf('captureDate', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(iso)) : DASH;
+}
 export function fmtDateTime(iso) {
   return valid(iso) ? fix(dtf('dt', { day: 'numeric', month: 'short', hour: units.clock === '12h' ? 'numeric' : '2-digit', minute: '2-digit' }).format(new Date(iso))) : DASH;
 }

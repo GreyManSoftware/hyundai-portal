@@ -81,6 +81,28 @@ a:hover { text-decoration: underline; }
 .card-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
 .card-head .link { font-size: 13px; font-weight: 500; }
 .surround-actions, .surround-views { display: flex; flex-wrap: wrap; gap: 8px; }
+.surround-layout { display: grid; gap: var(--gap); align-items: start; grid-template-columns: minmax(0, 1fr); }
+.surround-layout .card-actions { max-width: 100%; }
+.surround-actions .btn { width: auto; flex: 1 0 auto; }
+.surround-content[aria-busy] { opacity: .6; pointer-events: none; }
+.capture-tools, .capture-pager, .capture-keep { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: space-between; }
+.capture-tools { padding-top: 12px; border-top: 1px solid var(--border); max-width: 900px; }
+.capture-tools .capture-delete { color: var(--danger); }
+.capture-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(132px, 46%), 1fr)); }
+.capture-grid p { grid-column: 1 / -1; }
+.capture-tile { position: relative; display: grid; align-content: start; justify-items: center; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 0; overflow: hidden; cursor: pointer; font: inherit; }
+.capture-tile img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; }
+.capture-tile time { display: grid; padding: 6px; font-size: 12px; line-height: 1.45; font-variant-numeric: tabular-nums; }
+.capture-tile time strong { font-size: 14px; font-weight: 600; }
+.capture-tile:hover, .capture-tile[aria-pressed=true] { border-color: var(--accent); }
+.capture-tile[aria-pressed=true] { color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
+.capture-latest { position: absolute; top: 6px; left: 6px; font-size: 11px; font-weight: 600; padding: 2px 7px; color: white; background: rgb(0 0 0 / .7); border-radius: 6px; }
+.capture-pager { margin-top: 14px; }
+.capture-keep { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+.capture-keep select { font-size: 14px; padding: 6px 9px; min-height: 36px; }
+@media (min-width: 1190px) {
+  .surround-layout { grid-template-columns: minmax(0, 1fr) 340px; }
+}
 .surround-content { display: grid; gap: 10px; }
 .surround-image { display: block; width: 100%; max-width: 900px; max-height: 60vh; object-fit: contain; background: var(--surface-2); border-radius: 12px; }
 .surround-views button[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }

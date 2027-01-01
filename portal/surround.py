@@ -80,6 +80,22 @@ def request_eu_capture(api: Any, token: Any, vehicle: Any, account: Callable[[],
     raise CaptureTimeout("Hyundai accepted the request, but the camera image did not arrive in time.")
 
 
+def thumbnail(photo: dict[str, Any]) -> str | None:
+    """Make a small preview once, without loading full images on gallery reads."""
+    try:
+        views = photo["views"]
+        data = views.get("front") or views.get("top") or next(iter(views.values()))
+        with Image.open(io.BytesIO(base64.b64decode(data)), formats=("JPEG",)) as image:
+            if image.width * image.height > 12_000_000:
+                return None
+            image.thumbnail((360, 240))
+            out = io.BytesIO()
+            image.convert("RGB").save(out, "JPEG", quality=80)
+            return base64.b64encode(out.getvalue()).decode("ascii")
+    except (OSError, ValueError, TypeError, KeyError, StopIteration, Image.DecompressionBombError):
+        return None  # A missing preview must not lose a capture.
+
+
 def encode_capture(details: SVMDetails, command_id: str) -> dict[str, Any]:
     image = details.image_bytes
     if not image or len(image) > 8 * 1024 * 1024:
