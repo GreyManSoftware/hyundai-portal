@@ -187,7 +187,11 @@ function unitsCard(settings) {
 }
 
 function pollingCard(settings) {
-  const modes = [['chargingPollMinutes', 'While charging'], ['pollMinutes', 'While not charging']];
+  const modes = [
+    ['chargingPollMinutes', 'While charging'],
+    ['pluggedIdlePollMinutes', 'Plugged in, not charging'],
+    ['pollMinutes', 'Unplugged or unknown'],
+  ];
   const pick = s => Object.fromEntries(modes.map(([key]) => [key, s[key]]));
   const choices = settings.choices.pollMinutes;
   const { min, max } = settings.pollIntervalBounds;

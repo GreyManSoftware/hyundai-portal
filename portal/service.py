@@ -154,7 +154,7 @@ UNIT_CHOICES = {
 }
 SEATS = ("driver", "passenger", "rearLeft", "rearRight")
 POLL_CHOICES = (15, 30, 60, 120, 240, 360)
-POLL_DEFAULTS = {"pollMinutes": 360, "chargingPollMinutes": 60}
+POLL_DEFAULTS = {"pollMinutes": 360, "chargingPollMinutes": 60, "pluggedIdlePollMinutes": 360}
 POLL_MINUTES_MIN, POLL_MINUTES_MAX = 15, 24 * 60
 # Avoid drawing a line across widely spaced readings.
 BATTERY_HISTORY_GAP_S = GAP_SECONDS
@@ -363,8 +363,13 @@ class Portal:
 
     def _poll_interval_s(self, settings: dict[str, Any] | None = None) -> int:
         # Background reads only fetch Hyundai's stored status; they never wake the car.
-        charging = _get(self._status or {}, "charging", "charging") is True
-        key = "chargingPollMinutes" if charging else "pollMinutes"
+        state = (self._status or {}).get("charging") or {}
+        if state.get("charging") is True:
+            key = "chargingPollMinutes"
+        elif state.get("charging") is False and state.get("pluggedIn") is True:
+            key = "pluggedIdlePollMinutes"
+        else:
+            key = "pollMinutes"
         return 60 * int((self.settings() if settings is None else settings)[key])
 
     # ------------------------------------------------------------------ status
@@ -594,6 +599,9 @@ class Portal:
                                      if k in UNIT_CHOICES and v in UNIT_CHOICES[k]}}
         intervals = {key: int(saved[key]) if _valid_poll_minutes(saved.get(key)) else default
                      for key, default in POLL_DEFAULTS.items()}
+        # Keep the old parked cadence on upgrade until the independent values are saved.
+        if "pluggedIdlePollMinutes" not in saved:
+            intervals["pluggedIdlePollMinutes"] = intervals["pollMinutes"]
         holiday = {**HOLIDAY_DEFAULTS, **(saved.get("holiday") or {})}
         return {"units": units, **intervals, "holiday": _holiday_state(holiday, self.clock()),
                 "ratePence": saved.get("ratePence"), "capacityKwh": self.s.capacity_kwh,
@@ -611,7 +619,7 @@ class Portal:
         if rate is not None and (type(rate) not in (int, float) or not 0 <= rate <= 1000):
             raise BadRequest("Enter a rate from 0 to 1000 pence per kWh.")
         if not isinstance(units, dict) or (not units and not intervals and not holiday_patch and "ratePence" not in body):
-            raise BadRequest('Send "units", "pollMinutes", "chargingPollMinutes", "ratePence" or "holiday".')
+            raise BadRequest('Send "units", a polling interval, "ratePence" or "holiday".')
         for k, v in units.items():
             if k not in UNIT_CHOICES or v not in UNIT_CHOICES[k]:
                 raise BadRequest(f"Unknown unit setting {k}={v}.")

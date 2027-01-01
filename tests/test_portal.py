@@ -434,7 +434,9 @@ def test_auto_lock_avoids_repeat_wakes_for_unchanged_reports(tmp_path):
 def test_poll_interval_follows_setting(tmp_path):
     p, client, clock = make(tmp_path)
     assert p._poll_interval_s() == 21600
-    p.save_settings({"pollMinutes": 30})
+    p.store.cache_put("settings", {"pollMinutes": 90, "chargingPollMinutes": 60})
+    assert p.settings()["pluggedIdlePollMinutes"] == 90
+    assert p.save_settings({"pollMinutes": 30})["pluggedIdlePollMinutes"] == 90
     p.poll_once()
     assert p._next_poll == clock.t + 1800
     p.save_settings({"pollMinutes": 360})
@@ -449,14 +451,21 @@ def test_poll_interval_follows_setting(tmp_path):
     p.save_settings({"chargingPollMinutes": 75})
     assert p._next_poll == clock.t + 4500
 
+    p.save_settings({"pluggedIdlePollMinutes": 45})
+    assert p._next_poll == clock.t + 4500
     clock.t += 600
-    client.state["charging"]["charging"] = False
+    client.state["charging"].update(charging=False, pluggedIn=True)
     p.run_command(p.submit("refresh", None))
-    assert p._next_poll == clock.t + 29700
-    client.state["charging"]["charging"] = None
-    clock.t = p._next_poll
-    p.poll_once()
-    assert p._next_poll == clock.t + 29700
+    assert p._next_poll == clock.t + 2700
+    p.save_settings({"pluggedIdlePollMinutes": 15})
+    assert p._next_poll == clock.t + 900
+
+    for charging, plugged, minutes in ((True, True, 75), (False, True, 15), (None, True, 495),
+                                       (False, None, 495), (False, False, 495)):
+        client.state["charging"].update(charging=charging, pluggedIn=plugged)
+        clock.t = p._next_poll
+        p.poll_once()
+        assert p._next_poll == clock.t + minutes * 60
 
 
 def test_holiday_skips_scheduled_reads_and_keeps_last_report_across_restart(tmp_path):
@@ -864,19 +873,20 @@ def test_api_settings(tmp_path):
         assert c.put("/api/settings", json={"ratePence": invalid}).status_code == 400
     for rate in (0, None, 9.5):
         assert c.put("/api/settings", json={"ratePence": rate}).json()["ratePence"] == rate
-    assert (defaults["pollMinutes"], defaults["chargingPollMinutes"]) == (360, 60)
+    assert (defaults["pollMinutes"], defaults["chargingPollMinutes"], defaults["pluggedIdlePollMinutes"]) == (360, 60, 360)
     assert defaults["pollIntervalBounds"] == {"min": 15, "max": 1440}
     assert c.put("/api/settings", json={"pollMinutes": 15}).json()["pollMinutes"] == 15
     settings = c.put("/api/settings", json={"chargingPollMinutes": 120}).json()
     assert (settings["pollMinutes"], settings["chargingPollMinutes"]) == (15, 120)
     assert c.put("/api/settings", json={"pollMinutes": 1440}).json()["pollMinutes"] == 1440
     assert c.put("/api/settings", json={"chargingPollMinutes": 75}).json()["chargingPollMinutes"] == 75
-    for key in ("pollMinutes", "chargingPollMinutes"):
+    assert c.put("/api/settings", json={"pluggedIdlePollMinutes": 35}).json()["pluggedIdlePollMinutes"] == 35
+    for key in ("pollMinutes", "chargingPollMinutes", "pluggedIdlePollMinutes"):
         for value in (14, 1441, 60.5, "60", True):
             assert c.put("/api/settings", json={key: value}).status_code == 400
     saved = c.get("/api/settings").json()
     assert saved["ratePence"] == 9.5
-    assert (saved["pollMinutes"], saved["chargingPollMinutes"]) == (1440, 75)
+    assert (saved["pollMinutes"], saved["chargingPollMinutes"], saved["pluggedIdlePollMinutes"]) == (1440, 75, 35)
     assert c.get("/api/settings").json()["units"]["temperature"] == "F"  # untouched by a poll-only save
     assert c.put("/api/settings", json={"holiday": {"startAt": "2026-11-24T10:00:00"}}).status_code == 400
     assert c.put("/api/settings", json={"holiday": {"manual": "yes"}}).status_code == 400

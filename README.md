@@ -65,7 +65,7 @@ Read the risks below before connecting. In your local `.env` file, set the follo
 | `PORTAL_TIMEZONE` | IANA time zone for daily counters and trips. Defaults to Europe/London. |
 | `PORTAL_SOFT_LIMIT` | Estimated daily API call budget. Defaults to 150. |
 
-By default, the portal checks Hyundai's stored status every six hours while parked and hourly while charging. In **Settings → Background checks**, choose presets or custom intervals, then select **Save intervals**. Display units have their own **Save units** button. Holiday mode pauses automatic checks.
+In **Settings → Background checks**, choose separate intervals for **While charging**, **Plugged in, not charging** and **Unplugged or unknown**, then select **Save intervals**. The portal checks Hyundai's stored status hourly during charging and every six hours otherwise by default. Upgrades keep your previous parked interval for plugged-in idle checks until you change it. The portal switches intervals when Hyundai reports a change, so plugging in may take up to the previous interval to detect. Holiday mode pauses automatic checks.
 
 **Car report** shows when the car reported its status. **Portal checked** shows when the portal last retrieved data from Hyundai. The car's timestamp can stay the same across several successful checks. Use the refresh button beside the theme switch on any page to request a new report. This can wake the car and is limited to once every ten minutes. The portal cannot complete an interactive Hyundai one-time code prompt.
 
