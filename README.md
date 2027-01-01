@@ -71,6 +71,8 @@ By default, the portal checks Hyundai's stored status every six hours while park
 
 ### Cable state and battery history
 
+Choose 1h, 6h, 24h, 7d or 30d, or drag across either battery graph to zoom both to the same interval. The arrows move by one visible window. **Latest** returns to the newest window at the current scale. Zooming and browsing use saved readings without polling the vehicle.
+
 **Battery history** marks charging in green and **Plugged in · Not charging** in purple. Purple requires both a confirmed cable connection and an explicit report that charging is off. An open port or zero power alone is inconclusive. The chart uses saved observations, so it can miss activity between checks. Unknown states and gaps over eight hours break the bands. Older samples generally have no cable state.
 
 ### API diagnostics

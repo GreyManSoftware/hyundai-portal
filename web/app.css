@@ -332,6 +332,21 @@ input[type="range"]:disabled { opacity: 0.5; }
 .chart-box { position: relative; height: 320px; margin-top: 12px; }
 .chart-box canvas { max-width: 100%; }
 .chart-box.short { height: 170px; margin-top: 0; }
+.history-toolbar, .history-nav { display: flex; align-items: center; gap: 8px; }
+.history-toolbar { justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.history-nav { font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.history-nav .btn { min-height: 40px; }
+.history-dates { text-align: center; text-wrap: balance; }
+.history-selection { position: absolute; pointer-events: none; background: color-mix(in srgb, var(--accent) 18%, transparent); border-inline: 1px solid var(--accent); }
+.page-battery-history canvas { touch-action: pan-y pinch-zoom; cursor: crosshair; user-select: none; -webkit-user-select: none; }
+.history-hint { margin: 8px 0 4px; }
+@media (max-width: 600px), (min-width: 769px) and (max-width: 1050px) {
+  .history-toolbar .seg, .history-nav { width: 100%; }
+  .history-toolbar .seg button { flex: 1; padding-inline: 4px; }
+  .history-nav { gap: 6px; }
+  .history-nav .icon-btn { flex-shrink: 0; }
+  .history-dates { flex: 1; font-size: 12px; }
+}
 .charge-history-legend { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 .charge-history-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .charge-history-legend span::before { content: ''; width: 12px; height: 3px; border-radius: 2px; }
