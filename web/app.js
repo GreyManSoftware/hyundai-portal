@@ -80,9 +80,20 @@ const banner = $('banner');
 onBanner((b) => {
   banner.hidden = !b;
   if (!b) return;
-  const title = b.kind === 'holiday' ? 'Holiday mode is on' : b.kind === 'login' ? "The car's Hyundai login is broken" : b.kind === 'unavailable' ? 'Hyundai is unavailable' : 'Portal service unreachable';
+  const title = {
+    holiday: 'Holiday mode is on', budget: 'Portal daily call budget reached',
+    login: "The car's Hyundai login is broken", unavailable: 'Hyundai is unavailable',
+  }[b.kind] || 'Portal service unreachable';
   banner.className = `banner k-${b.kind}`;
-  clear(banner).append(icon('alert'), h('div', null, h('b', null, title), h('div', null, b.message)));
+  const adjust = b.kind === 'budget' && h('a', { href: '#/settings/budget', onclick: event => {
+    const input = $('daily-budget');
+    if (input) {
+      event.preventDefault();
+      input.focus();
+      input.scrollIntoView({ block: 'center' });
+    }
+  } }, 'Adjust budget');
+  clear(banner).append(icon('alert'), h('div', null, h('b', null, title), h('div', null, b.message), adjust));
 });
 
 function paintFooter(s) {
@@ -91,8 +102,9 @@ function paintFooter(s) {
   const q = (s.service.quota) || {};
   const hot = q.softLimitToday && q.usedToday / q.softLimitToday >= 0.8;
   clear(f).append(
-    h('span', { class: hot ? 'warn' : '' }, `Hyundai calls today ${num(q.usedToday)} / ${num(q.softLimitToday)}`),
+    h('span', { class: hot ? 'warn' : '' }, `Estimated calls today ${num(q.usedToday)} / ${num(q.softLimitToday)}`),
     s.service.holiday?.active ? h('a', { href: '#/settings' }, 'Holiday mode · Checks paused')
+      : q.exhausted ? h('span', null, 'Budget reached · Checks paused')
       : h('span', null, `Next poll ${fmtTime(s.service.nextPollAt)}`),
     h('span', null, `Portal checked ${fmtReportTime(s.fetchedAt)}`));
 }

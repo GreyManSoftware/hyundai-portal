@@ -326,7 +326,8 @@ def test_auto_lock_fails_closed(tmp_path, case):
     p.poll_once()
     cid = p._q.get_nowait()
     if case == "quota":
-        p.store.add_calls(p._today(), 200)
+        p.save_settings({"dailyCallBudget": 12})
+        p.store.add_calls(p._today(), 12)
     if case == "expired":
         clock.sleep(120)
     if case == "manual":
@@ -541,11 +542,30 @@ def test_refresh_rate_limited(tmp_path):
 
 
 def test_soft_limit_pauses_polling(tmp_path):
-    p, client, _ = make(tmp_path, soft_limit_per_day=5)
+    p, client, clock = make(tmp_path, soft_limit_per_day=5)
+    assert p.settings()["dailyCallBudget"] == 5
+    read = client.read_status
     p.store.add_calls(p._today(), 5)
     client.read_status = lambda: pytest.fail("should not poll")  # type: ignore[assignment]
     p.poll_once()
-    assert "budget" in p._error
+    service = p.status()["service"]
+    assert service["lastError"] is None
+    assert service["quota"] == {"usedToday": 5, "softLimitToday": 5, "exhausted": True,
+                                "resetAt": "2026-11-18T00:00:00Z"}
+    assert service["nextPollAt"] == service["quota"]["resetAt"]
+    p.save_settings({"dailyCallBudget": 200})
+    assert p._wake.is_set() and p._next_poll <= clock.t
+    client.read_status = read
+    p.poll_once()
+    assert p.status()["fetchedAt"] and not p.status()["service"]["quota"]["exhausted"]
+    p.save_settings({"dailyCallBudget": 4})
+    assert p.status()["service"]["quota"]["exhausted"]
+    assert p.status()["service"]["quota"]["usedToday"] == 5
+    clock.sleep(12 * 3600)
+    assert p.status()["service"]["quota"]["usedToday"] == 0
+    assert not p.status()["service"]["quota"]["exhausted"]
+    restarted, _, _ = make(tmp_path, soft_limit_per_day=5)
+    assert restarted.settings()["dailyCallBudget"] == 4
 
 
 def test_status_raises_login_blocked(tmp_path):
@@ -875,6 +895,10 @@ def test_api_settings(tmp_path):
         assert c.put("/api/settings", json={"ratePence": rate}).json()["ratePence"] == rate
     assert (defaults["pollMinutes"], defaults["chargingPollMinutes"], defaults["pluggedIdlePollMinutes"]) == (360, 60, 360)
     assert defaults["pollIntervalBounds"] == {"min": 15, "max": 1440}
+    assert defaults["dailyCallBudget"] == 150 and defaults["callsPerCheck"] == 4
+    for invalid in (None, 0, -1, True, 1.5, "200", 2**53):
+        assert c.put("/api/settings", json={"dailyCallBudget": invalid}).status_code == 400
+    assert c.put("/api/settings", json={"dailyCallBudget": 200}).json()["dailyCallBudget"] == 200
     assert c.put("/api/settings", json={"pollMinutes": 15}).json()["pollMinutes"] == 15
     settings = c.put("/api/settings", json={"chargingPollMinutes": 120}).json()
     assert (settings["pollMinutes"], settings["chargingPollMinutes"]) == (15, 120)
@@ -886,6 +910,7 @@ def test_api_settings(tmp_path):
             assert c.put("/api/settings", json={key: value}).status_code == 400
     saved = c.get("/api/settings").json()
     assert saved["ratePence"] == 9.5
+    assert saved["dailyCallBudget"] == 200
     assert (saved["pollMinutes"], saved["chargingPollMinutes"], saved["pluggedIdlePollMinutes"]) == (1440, 75, 35)
     assert c.get("/api/settings").json()["units"]["temperature"] == "F"  # untouched by a poll-only save
     assert c.put("/api/settings", json={"holiday": {"startAt": "2026-11-24T10:00:00"}}).status_code == 400

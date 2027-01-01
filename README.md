@@ -63,7 +63,9 @@ Read the risks below before connecting. In your local `.env` file, set the follo
 | `HYUNDAI_VIN` | Required when multiple cars are listed. Specify the VIN before first use for a stable selection. |
 | `PORTAL_CAPACITY_KWH` | Battery capacity used for estimates. Defaults to 84 kWh. |
 | `PORTAL_TIMEZONE` | IANA time zone for daily counters and trips. Defaults to Europe/London. |
-| `PORTAL_SOFT_LIMIT` | Estimated daily API call budget. Defaults to 150. |
+| `PORTAL_SOFT_LIMIT` | Starting daily API call budget. Defaults to 150 until overridden in Settings. |
+
+**Settings → Daily call budget** sets the portal’s own limit. A routine status check counts as four estimated calls including the token check. Half-hourly checks throughout a day use about 192 calls. Allow extra for login, trips and commands. When the budget is reached, the portal pauses background checks and scheduled locking. The counter resets at midnight in the configured time zone. Raising the limit above current usage resumes overdue checks. Hyundai can apply its own limits independently.
 
 In **Settings → Background checks**, choose separate intervals for **While charging**, **Plugged in, not charging** and **Unplugged or unknown**, then select **Save intervals**. The portal checks Hyundai's stored status hourly during charging and every six hours otherwise by default. Upgrades keep your previous parked interval for plugged-in idle checks until you change it. The portal switches intervals when Hyundai reports a change, so plugging in may take up to the previous interval to detect. Holiday mode pauses automatic checks.
 

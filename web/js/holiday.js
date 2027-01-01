@@ -31,7 +31,7 @@ export function holidayCard() {
         : `Automatic checks are paused until ${dateTime.format(new Date(holiday.endAt))}.`;
     } else {
       message.textContent = pending ? `Automatic checks will pause on ${dateTime.format(new Date(holiday.startAt))}.`
-        : 'Automatic checks are running.';
+        : 'Holiday mode is off.';
     }
     toggle.textContent = holiday.active ? 'Stop Holiday mode' : 'Start now';
     toggle.disabled = saving;

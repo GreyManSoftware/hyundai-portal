@@ -17,7 +17,7 @@ from .appearance import PAINT, display_vehicle
 from .config import Settings
 from .diagnostics import ResponseHistory
 from .energy import GAP_SECONDS, estimate_trips, recent_efficiency
-from .hyundai import LoginBlocked
+from .hyundai import CALLS, LoginBlocked
 from .store import Store
 from .surround import CaptureTimeout, SurroundError, encode_capture
 
@@ -269,7 +269,8 @@ class Portal:
         self._q.put(cid)
 
     def _auto_lock_blocked(self, params: dict) -> str | None:
-        if self.settings()["holiday"]["active"]:
+        settings = self.settings()
+        if settings["holiday"]["active"]:
             return "Holiday mode is active."
         if not 0 <= self.clock() - params["slot"] < 120:
             return "Scheduled check expired."
@@ -277,8 +278,8 @@ class Portal:
             return "Schedule changed."
         if self.store.active_commands(("lock", "unlock")):
             return "Manual door command in progress."
-        if self.store.calls(self._today()) + self.client.calls >= self.s.soft_limit_per_day:
-            return "Daily Hyundai call budget reached."
+        if self.store.calls(self._today()) + self.client.calls >= settings["dailyCallBudget"]:
+            return "Portal daily call budget reached."
         return None
 
     def _check_auto_lock(self, params: dict, vehicle: str) -> str | None:
@@ -390,16 +391,14 @@ class Portal:
     def poll_once(self) -> None:
         with self._lock:
             settings = self.settings()
-            if settings["holiday"]["active"]:
+            if settings["holiday"]["active"] or self.store.calls(self._today()) >= settings["dailyCallBudget"]:
+                # Leave a missed check due so it runs when the budget resets or is raised.
                 return
             # Retain the last observed mode when the current read fails.
             now = self.clock()
             self._next_poll = now + self._poll_interval_s(settings)
             self._lock_window, _ = self._lock_window_at(now)
             self._next_lock_check = now + 30 * 60
-        if self.store.calls(self._today()) >= self.s.soft_limit_per_day:
-            self._error = "Daily Hyundai call budget reached; polling paused until midnight."
-            return
         try:
             snap = self.client.read_status()
             self._set_status(snap)
@@ -425,14 +424,22 @@ class Portal:
         if self._status is None and not self.settings()["holiday"]["active"]:
             self.poll_once()
         with self._lock:
-            holiday = self.settings()["holiday"]
-            if self._status is None and not holiday["active"]:
+            settings = self.settings()
+            holiday = settings["holiday"]
+            now = dt.datetime.fromtimestamp(self.clock(), self.tz)
+            used = self.store.calls(now.date().isoformat())
+            limit = settings["dailyCallBudget"]
+            exhausted = used >= limit
+            midnight = dt.datetime.combine(now.date() + dt.timedelta(days=1), dt.time(), self.tz).timestamp()
+            if self._status is None and not holiday["active"] and not exhausted:
                 if not self.client.login_ok:
                     raise LoginBlocked(self._error or self.client.last_error or "Hyundai login failed.")
                 raise RuntimeError(self._error or "No data from Hyundai yet.")
             out = dict(self._status or {})
             fetched = self._fetched_at
             next_poll = min(self._next_poll, self._lock_poll_at(self.clock()))
+            if exhausted:
+                next_poll = max(next_poll, midnight)
         if vehicle := out.get("vehicle"):
             paint = self.store.cache_get("paint:" + vehicle["id"], None) if vehicle.get("id") else None
             out["vehicle"] = display_vehicle(vehicle, paint)
@@ -445,7 +452,7 @@ class Portal:
             "lastError": self._error or self.client.last_error,
             "nextPollAt": next_poll_at,
             "holiday": holiday,
-            "quota": {"usedToday": self.store.calls(self._today()), "softLimitToday": self.s.soft_limit_per_day},
+            "quota": {"usedToday": used, "softLimitToday": limit, "exhausted": exhausted, "resetAt": _iso(midnight)},
         }
         return out
 
@@ -536,11 +543,11 @@ class Portal:
         deadline = self.clock() + self.s.confirm_timeout_s
         while True:
             self.sleep(self.s.confirm_interval_s)
-            if cmd["action"] == "auto_lock" and (
-                self.settings()["holiday"]["active"] or self.store.calls(self._today()) >= self.s.soft_limit_per_day
-            ):
-                self._update(cmd, "unconfirmed", "Lock sent. Confirmation checks paused.", done=True)
-                return
+            if cmd["action"] == "auto_lock":
+                settings = self.settings()
+                if settings["holiday"]["active"] or self.store.calls(self._today()) >= settings["dailyCallBudget"]:
+                    self._update(cmd, "unconfirmed", "Lock sent. Confirmation checks paused.", done=True)
+                    return
             try:
                 snap = self.client.read_status()
                 self._set_status(snap)
@@ -607,6 +614,8 @@ class Portal:
             intervals["pluggedIdlePollMinutes"] = intervals["pollMinutes"]
         holiday = {**HOLIDAY_DEFAULTS, **(saved.get("holiday") or {})}
         return {"units": units, **intervals, "holiday": _holiday_state(holiday, self.clock()),
+                "dailyCallBudget": saved.get("dailyCallBudget", self.s.soft_limit_per_day),
+                "callsPerCheck": CALLS["read"] + CALLS["token_refresh"], "budgetTimezone": self.s.timezone,
                 "ratePence": saved.get("ratePence"), "capacityKwh": self.s.capacity_kwh,
                 "pollIntervalBounds": {"min": POLL_MINUTES_MIN, "max": POLL_MINUTES_MAX},
                 "choices": {**{k: list(v) for k, v in UNIT_CHOICES.items()}, "pollMinutes": list(POLL_CHOICES)}}
@@ -621,8 +630,11 @@ class Portal:
         rate = body.get("ratePence")
         if rate is not None and (type(rate) not in (int, float) or not 0 <= rate <= 1000):
             raise BadRequest("Enter a rate from 0 to 1000 pence per kWh.")
-        if not isinstance(units, dict) or (not units and not intervals and not holiday_patch and "ratePence" not in body):
-            raise BadRequest('Send "units", a polling interval, "ratePence" or "holiday".')
+        budget = body.get("dailyCallBudget")
+        if "dailyCallBudget" in body and (type(budget) is not int or not 1 <= budget <= 2**53 - 1):
+            raise BadRequest("Enter a positive whole number for the daily call budget.")
+        if not isinstance(units, dict) or not (units or intervals or holiday_patch or "ratePence" in body or budget):
+            raise BadRequest('Send "units", a polling interval, "dailyCallBudget", "ratePence" or "holiday".')
         for k, v in units.items():
             if k not in UNIT_CHOICES or v not in UNIT_CHOICES[k]:
                 raise BadRequest(f"Unknown unit setting {k}={v}.")
@@ -636,18 +648,23 @@ class Portal:
             updated = {**cur, **intervals, "units": {**cur["units"], **units}}
             if "ratePence" in body:
                 updated["ratePence"] = rate
+            if budget is not None:
+                updated["dailyCallBudget"] = budget
             holiday = _validate_holiday({
                 **{key: cur["holiday"][key] for key in HOLIDAY_DEFAULTS}, **holiday_patch,
             })
             updated["holiday"] = _holiday_state(holiday, self.clock())
             saved = {key: updated[key] for key in ("units", "ratePence", *POLL_DEFAULTS)}
+            # Unrelated edits must leave the environment default in effect until explicitly overridden.
+            if budget is not None or "dailyCallBudget" in (self.store.cache_get("settings", None) or {}):
+                saved["dailyCallBudget"] = updated["dailyCallBudget"]
             self.store.cache_put("settings", {**saved, "holiday": holiday})
             change = self._poll_interval_s(updated) - previous_interval
             if self._next_poll and change:
                 self._next_poll += change
             if cur["holiday"]["active"] and not updated["holiday"]["active"]:
                 self._next_poll = 0
-            if holiday_patch or change:
+            if holiday_patch or change or budget is not None:
                 self._wake.set()
             return updated
 

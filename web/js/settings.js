@@ -5,7 +5,7 @@ import { setUnits, setChoices } from './units.js';
 import { card } from './widgets.js';
 import { holidayCard } from './holiday.js';
 import { appearanceCard } from './appearance.js';
-import { refreshStatus } from './store.js';
+import { onStatus, refreshStatus } from './store.js';
 import { setElectricity, currentRate, cost } from './electricity.js';
 
 const OPTIONS = {
@@ -186,6 +186,28 @@ function unitsCard(settings) {
   });
 }
 
+function budgetCard(settings) {
+  const usage = h('span', { class: 'small muted', role: 'status' });
+  onStatus(s => {
+    const q = s?.service?.quota;
+    if (q) usage.textContent = `Estimated usage today is ${q.usedToday} of ${q.softLimitToday} calls.`;
+  });
+  const pick = s => ({ dailyCallBudget: s.dailyCallBudget });
+  return editor('Daily call budget', `The portal’s estimate resets at midnight (${settings.budgetTimezone}).`,
+    'Save budget', pick(settings), (draft, changed) => {
+      const input = h('input', { id: 'daily-budget', type: 'number', inputmode: 'numeric',
+        min: 1, max: Number.MAX_SAFE_INTEGER, step: 1, required: true, value: draft.dailyCallBudget,
+        oninput: () => { draft.dailyCallBudget = input.valueAsNumber; changed(); } });
+      return [h('div', { class: 'field' },
+        h('div', { class: 'poll-custom-fields' }, h('label', null, 'Calls per day', input), usage),
+        h('p', { class: 'small muted' }, 'Reaching the budget pauses background checks and scheduled locking. Manual commands still count and can take usage over the budget.'))];
+    }, async patch => {
+      const saved = await api('/settings', { method: 'PUT', body: patch });
+      await refreshStatus();
+      return pick(saved);
+    });
+}
+
 function pollingCard(settings) {
   const modes = [
     ['chargingPollMinutes', 'While charging'],
@@ -206,10 +228,17 @@ function pollingCard(settings) {
     const number = limit => h('input', { type: 'number', min: 0, max: limit, step: 1,
       inputmode: 'numeric', 'aria-describedby': id + '-range' });
     const hours = number(Math.floor(max / 60)), minutes = number(59);
+    const estimate = h('span', { class: 'small muted' });
+    function estimateCalls() {
+      const value = draft[key];
+      estimate.textContent = value >= min && value <= max
+        ? `About ${Math.round(1440 / value * settings.callsPerCheck)} calls if this state lasts 24 hours.` : '';
+    }
     const details = h('div', { id, class: 'poll-custom', oninput: () => {
       const total = Number(hours.value) * 60 + Number(minutes.value);
       minutes.setCustomValidity(total < min || total > max ? range : '');
       draft[key] = total;
+      estimateCalls();
       changed();
     } }, h('div', { class: 'poll-custom-fields' },
       h('label', null, 'Hours', hours), h('label', null, 'Minutes', minutes)),
@@ -223,6 +252,7 @@ function pollingCard(settings) {
     } }, label(m)));
 
     function select(isCustom) {
+      estimateCalls();
       details.hidden = hours.disabled = minutes.disabled = !isCustom;
       custom.setAttribute('aria-expanded', String(isCustom));
       custom.setAttribute('aria-pressed', String(isCustom));
@@ -235,7 +265,7 @@ function pollingCard(settings) {
     }
     select(!choices.includes(draft[key]));
     return h('div', { class: 'field' }, h('span', { class: 'field-label' }, title),
-      h('div', { class: 'seg poll-intervals', role: 'group', 'aria-label': title }, presets, custom), details);
+      h('div', { class: 'seg poll-intervals', role: 'group', 'aria-label': title }, presets, custom), details, estimate);
   }
 
   return editor('Background checks', 'Checks Hyundai’s stored status. The car may report less often.',
@@ -261,7 +291,12 @@ export function settingsPage(root) {
       const settings = await api('/settings');
       if (!alive()) return;
       display.replaceWith(unitsCard(settings));
-      polling.replaceWith(pollingCard(settings));
+      polling.replaceWith(pollingCard(settings), budgetCard(settings));
+      if (location.hash.endsWith('/budget')) {
+        const input = root.querySelector('#daily-budget');
+        input.focus({ preventScroll: true });
+        input.scrollIntoView({ block: 'center' });
+      }
     } catch (error) {
       if (!alive()) return;
       for (const panel of [display, polling]) {
